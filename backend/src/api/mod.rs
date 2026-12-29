@@ -286,6 +286,120 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn multi_domain_certificate_validation_selection_and_removal() {
+        use crate::certificate_names::CertificateNames;
+        let pool = crate::db::init_db("sqlite::memory:").await.unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let mut state = AppState::new();
+        state.cert_dir = temp.path().to_path_buf();
+        let names = CertificateNames::parse("example.test, *.example.test").unwrap();
+        crate::db::create_dns_provider(&pool, "test", "cloudflare", "fixture")
+            .await
+            .unwrap();
+        crate::db::upsert_cert(&pool, &names.key(), i64::MAX, Some(1))
+            .await
+            .unwrap();
+        let row = crate::db::get_all_certs(&pool).await.unwrap().remove(0);
+        state.cert_cache.write().await.index(&row.domain);
+        for ext in ["crt", "key"] {
+            std::fs::write(
+                temp.path().join(format!("{}.{ext}", names.file_stem())),
+                b"fixture",
+            )
+            .unwrap();
+        }
+        let state = Arc::new(state);
+        let server = operator_server(state.clone(), pool).await;
+        for invalid in [
+            "example.test, *.example.test",
+            "example.test,",
+            "https://example.test",
+        ] {
+            server
+                .post("/api/certs")
+                .json(&json!({"domain":invalid, "email":"test@example.test"}))
+                .await
+                .assert_status(StatusCode::BAD_REQUEST);
+        }
+        let mut payload = json!({"domain": "www.example.test", "target": "localhost:8080"});
+        server
+            .delete("/api/dns-providers/1")
+            .await
+            .assert_status(StatusCode::CONFLICT);
+        server
+            .post("/api/hosts")
+            .json(&payload)
+            .await
+            .assert_status(StatusCode::CREATED);
+        let cert_path = format!("/api/certs/{}", row.id);
+        let listed: Vec<serde_json::Value> = server.get("/api/certs").await.json();
+        assert_eq!(listed[0]["used_by"], json!(["www.example.test"]));
+        server
+            .delete(&cert_path)
+            .await
+            .assert_status(StatusCode::CONFLICT);
+        payload["certificate_domain"] = json!("*.example.test, example.test");
+        payload["aliases"] = json!(["example.test"]);
+        server
+            .post("/api/hosts")
+            .json(&payload)
+            .await
+            .assert_status(StatusCode::CREATED);
+        assert_eq!(
+            state.config.load().selected_certificate("example.test"),
+            Some(row.domain.as_str())
+        );
+        payload["aliases"] = json!(["deep.www.example.test"]);
+        server
+            .post("/api/hosts")
+            .json(&payload)
+            .await
+            .assert_status(StatusCode::BAD_REQUEST);
+        server
+            .delete(&cert_path)
+            .await
+            .assert_status(StatusCode::CONFLICT);
+        server
+            .delete("/api/hosts/www.example.test")
+            .await
+            .assert_status_success();
+        server
+            .post("/api/hosts")
+            .json(&json!({"domain":"*.example.test","target":"localhost:8080"}))
+            .await
+            .assert_status(StatusCode::CREATED);
+        server
+            .delete(&cert_path)
+            .await
+            .assert_status(StatusCode::CONFLICT);
+        for ext in ["crt", "key"] {
+            std::fs::write(
+                temp.path().join(format!("*.example.test.{ext}")),
+                b"direct wildcard",
+            )
+            .unwrap();
+        }
+        server
+            .delete(&cert_path)
+            .await
+            .assert_status(StatusCode::NO_CONTENT);
+        server
+            .delete("/api/dns-providers/1")
+            .await
+            .assert_status_success();
+        assert!(!state
+            .cert_cache
+            .read()
+            .await
+            .candidates("www.example.test", None)
+            .contains(&row.domain));
+        assert!(!temp
+            .path()
+            .join(format!("{}.key", names.file_stem()))
+            .exists());
+    }
+
+    #[tokio::test]
     async fn host_controls_preserve_config_and_apply_selected_certificate() {
         let pool = crate::db::init_db("sqlite::memory:").await.unwrap();
         let wildcard = "*.example.test";

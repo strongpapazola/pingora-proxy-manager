@@ -24,7 +24,7 @@ interface EditHostDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   initialTab: "settings" | "ssl";
-  onIssueCert: () => void;
+  onIssueCert: (domains: string) => void;
 }
 
 const Section = ({ title, icon: Icon, children, className }: { title: string, icon: LucideIcon, children: React.ReactNode, className?: string }) => (
@@ -253,7 +253,7 @@ export function EditHostDialog({ host, open, onOpenChange, initialTab, onIssueCe
                 onChange={(hsts_enabled, hsts_subdomains) => setEditFormHost({ ...editFormHost, hsts_enabled, hsts_subdomains })} />
             </Section>
             <DialogFooter>
-              <Button variant="outline" onClick={onIssueCert}>{t("hosts.issueCert")}</Button>
+              <Button variant="outline" onClick={() => onIssueCert(domains.join(", "))}>{t("hosts.issueCert")}</Button>
               <Button onClick={handleUpdateHost} disabled={addHostMutation.isPending}>{t("hosts.save")}</Button>
             </DialogFooter>
           </TabsContent>

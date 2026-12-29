@@ -1,4 +1,4 @@
-use crate::tls_manager::{certificate_covers_domain, certificate_domain, CertKeyPair};
+use crate::tls_manager::{certificate_covers_domain, certificate_domain, CertificateCache};
 use arc_swap::ArcSwap;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -180,7 +180,8 @@ pub struct AppState {
     /// Thread-safe, lock-free access to proxy configuration.
     pub config: Arc<ArcSwap<ProxyConfig>>,
     pub cert_dir: PathBuf,
-    pub cert_cache: Arc<RwLock<HashMap<String, CertKeyPair>>>,
+    pub cert_cache: Arc<RwLock<CertificateCache>>,
+    pub acme_lock: Arc<Mutex<()>>,
     pub cert_changes: Arc<Mutex<()>>,
 
     /// Real-time traffic statistics.
@@ -198,7 +199,8 @@ impl AppState {
         Self {
             config: Arc::new(ArcSwap::from_pointee(ProxyConfig::default())),
             cert_dir: PathBuf::from("data/certs"),
-            cert_cache: Arc::new(RwLock::new(HashMap::new())),
+            cert_cache: Arc::new(RwLock::new(CertificateCache::default())),
+            acme_lock: Arc::new(Mutex::new(())),
             cert_changes: Arc::new(Mutex::new(())),
             metrics: Arc::new(Metrics::new()),
             error_template: Arc::new(ArcSwap::from_pointee(error_template_str)),

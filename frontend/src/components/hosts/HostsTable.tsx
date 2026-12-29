@@ -6,7 +6,7 @@ import { ArrowRightLeft, Link2, Lock, Power, Settings, ShieldCheck, Trash2 } fro
 import { useTranslation } from "react-i18next";
 import type { Host } from "@/hooks/useHosts";
 import type { Cert } from "@/hooks/useCertificates";
-import { certificateCoversHost } from "@/hooks/useCertificates";
+import { automaticCertificate } from "@/lib/certificateNames";
 
 interface HostsTableProps {
   hosts: Host[];
@@ -37,8 +37,7 @@ export function HostsTable({ hosts, certs, canManageHosts, onEdit, onSetEnabled,
         {hosts.map(host => {
           const cert = host.certificate_domain
             ? certs.find(c => c.domain === host.certificate_domain)
-            : certs.find(c => !c.domain.startsWith("*.") && certificateCoversHost(c.domain, host.domain)) ??
-              certs.find(c => certificateCoversHost(c.domain, host.domain));
+            : automaticCertificate(certs, host.domain);
           const enabled = host.enabled ?? true;
           const statusAction = t(enabled ? "hosts.disableHost" : "hosts.enableHost");
           const editSsl = t("hosts.sslCertificate");

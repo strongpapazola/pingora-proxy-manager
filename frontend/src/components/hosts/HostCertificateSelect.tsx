@@ -12,7 +12,7 @@ interface HostCertificateSelectProps {
 
 export function HostCertificateSelect({ domains, value, onChange }: HostCertificateSelectProps) {
   const { t } = useTranslation();
-  const { certs, isLoading, isError } = useCertificates();
+  const { certs, isLoading, isError } = useCertificates(true);
   const id = useId();
   const matches = certs.filter(cert =>
     domains.length > 0 && domains.every(domain => certificateCoversHost(cert.domain, domain))
@@ -32,7 +32,7 @@ export function HostCertificateSelect({ domains, value, onChange }: HostCertific
           <SelectItem value="automatic">{t("hosts.automaticCertificate")}</SelectItem>
           {savedChoiceMissing && <SelectItem value={selection} disabled>{value}</SelectItem>}
           {matches.map(cert => (
-            <SelectItem key={cert.id} value={`cert:${cert.domain}`}>{cert.domain}</SelectItem>
+            <SelectItem key={cert.id} value={`cert:${cert.domain}`}>{cert.domain.split(",").join(", ")}</SelectItem>
           ))}
         </SelectContent>
       </Select>

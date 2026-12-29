@@ -1,3 +1,4 @@
+use crate::certificate_names::{certificate_stem, CertificateNames};
 use crate::constants;
 use crate::state::AppState;
 use async_trait::async_trait;
@@ -8,6 +9,7 @@ use openssl::rsa::Rsa;
 use openssl::x509::X509;
 use pingora::listeners::TlsAccept;
 use pingora::tls::ssl::{NameType, SslRef};
+use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::path::Path;
 use std::sync::Arc;
@@ -25,6 +27,57 @@ pub struct DynamicCertManager {
 pub(crate) struct CertKeyPair {
     cert_pem: Vec<u8>,
     key_pem: Vec<u8>,
+}
+
+#[derive(Default)]
+pub(crate) struct CertificateCache {
+    pub pairs: HashMap<String, CertKeyPair>,
+    bundles: HashMap<String, BTreeSet<String>>,
+}
+
+impl CertificateCache {
+    pub fn index(&mut self, key: &str) {
+        if !key.contains(',') {
+            return;
+        }
+        if let Ok(names) = CertificateNames::parse(key) {
+            for name in names.domains() {
+                self.bundles
+                    .entry(name.clone())
+                    .or_default()
+                    .insert(key.to_owned());
+            }
+        }
+    }
+
+    pub fn remove(&mut self, key: &str) {
+        self.pairs.remove(key);
+        self.bundles.retain(|_, sets| {
+            sets.remove(key);
+            !sets.is_empty()
+        });
+    }
+
+    // Both the TLS callback and deletion guard must use the same precedence.
+    pub fn candidates(&self, domain: &str, selected: Option<&str>) -> Vec<String> {
+        let mut keys: Vec<_> = selected.map(str::to_owned).into_iter().collect();
+        let wildcard = wildcard_certificate(domain).filter(|name| name != domain);
+        for name in std::iter::once(domain.to_owned()).chain(wildcard) {
+            let bundles = self.bundles.get(&name);
+            if selected != Some(&name) {
+                keys.push(name);
+            }
+            if let Some(bundles) = bundles {
+                keys.extend(
+                    bundles
+                        .iter()
+                        .filter(|key| Some(key.as_str()) != selected)
+                        .cloned(),
+                );
+            }
+        }
+        keys
+    }
 }
 
 impl CertKeyPair {
@@ -66,7 +119,10 @@ pub(crate) fn certificate_domain(name: &str) -> Option<String> {
 
 pub(crate) fn certificate_covers_domain(certificate: &str, host: &str) -> bool {
     certificate_domain(host).is_some_and(|host| {
-        host == certificate || wildcard_certificate(&host).as_deref() == Some(certificate)
+        let wildcard = wildcard_certificate(&host);
+        certificate
+            .split(',')
+            .any(|name| host == name || wildcard.as_deref() == Some(name))
     })
 }
 
@@ -74,10 +130,6 @@ pub(crate) fn wildcard_certificate(domain: &str) -> Option<String> {
     domain
         .split_once('.')
         .map(|(_, parent)| format!("*.{parent}"))
-}
-
-pub(crate) fn automatic_certificates(domain: &str) -> impl Iterator<Item = String> {
-    std::iter::once(domain.to_owned()).chain(wildcard_certificate(domain))
 }
 
 /// 디폴트 인증서가 존재하는지 확인하고, 없으면 새로 생성합니다.
@@ -189,7 +241,9 @@ impl DynamicCertManager {
                         if key_path.exists() {
                             match (fs::read(&path), fs::read(&key_path)) {
                                 (Ok(cert_pem), Ok(key_pem)) => {
-                                    cache.insert(domain.clone(), CertKeyPair { cert_pem, key_pem });
+                                    cache
+                                        .pairs
+                                        .insert(domain.clone(), CertKeyPair { cert_pem, key_pem });
                                     tracing::info!("🔐 Loaded certificate for: {}", domain);
                                     count += 1;
                                 }
@@ -218,14 +272,13 @@ impl DynamicCertManager {
             .load()
             .selected_certificate(domain)
             .map(str::to_owned);
-        if let Some(selected) = selected {
-            if let Some(pair) = self.load_cert(&selected).await {
-                return pair;
-            }
-            tracing::warn!(domain, selected, "Selected certificate could not be loaded");
-        }
-
-        for candidate in automatic_certificates(domain) {
+        let candidates = self
+            .state
+            .cert_cache
+            .read()
+            .await
+            .candidates(domain, selected.as_deref());
+        for candidate in candidates {
             if let Some(pair) = self.load_cert(&candidate).await {
                 return pair;
             }
@@ -234,25 +287,25 @@ impl DynamicCertManager {
     }
 
     async fn load_cert(&self, name: &str) -> Option<CertKeyPair> {
-        let name = certificate_domain(name)?;
-        if let Some(pair) = self.state.cert_cache.read().await.get(&name) {
+        if let Some(pair) = self.state.cert_cache.read().await.pairs.get(name) {
             return Some(pair.clone());
         }
 
+        let stem = certificate_stem(name)?;
         let mut cache = self.state.cert_cache.write().await;
-        if let Some(pair) = cache.get(&name) {
+        if let Some(pair) = cache.pairs.get(name) {
             return Some(pair.clone());
         }
         let path = &self.state.cert_dir;
         let pair = CertKeyPair {
-            cert_pem: tokio_fs::read(path.join(format!("{name}.crt")))
+            cert_pem: tokio_fs::read(path.join(format!("{stem}.crt")))
                 .await
                 .ok()?,
-            key_pem: tokio_fs::read(path.join(format!("{name}.key")))
+            key_pem: tokio_fs::read(path.join(format!("{stem}.key")))
                 .await
                 .ok()?,
         };
-        cache.insert(name, pair.clone());
+        cache.pairs.insert(name.to_owned(), pair.clone());
         Some(pair)
     }
 }
@@ -420,6 +473,55 @@ mod tests {
             "*.example.test",
             "app.other.test"
         ));
+    }
+
+    #[tokio::test]
+    async fn bundles_load_by_sni_after_restart_and_yield_to_an_exact_certificate() {
+        let names = CertificateNames::parse("example.test, *.example.test, site.test").unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path();
+        let mut state = AppState::new();
+        state.cert_dir = path.to_owned();
+        state.cert_cache.write().await.index(&names.key());
+        let state = Arc::new(state);
+        let manager = DynamicCertManager::new(
+            state.clone(),
+            path.join("default.crt").to_str().unwrap(),
+            path.join("default.key").to_str().unwrap(),
+        )
+        .unwrap();
+        let stem = names.file_stem();
+        for ext in ["crt", "key"] {
+            fs::write(path.join(format!("{stem}.{ext}")), b"bundle").unwrap();
+            fs::write(path.join(format!("api.example.test.{ext}")), b"exact").unwrap();
+        }
+        for name in ["example.test", "www.example.test", "site.test"] {
+            assert_eq!(manager.get_cert_for_domain(name).await.cert_pem, b"bundle");
+        }
+        assert_eq!(
+            manager
+                .get_cert_for_domain("a.b.example.test")
+                .await
+                .cert_pem,
+            manager.default_cert.cert_pem
+        );
+        assert_eq!(
+            manager
+                .get_cert_for_domain("api.example.test")
+                .await
+                .cert_pem,
+            b"exact"
+        );
+        state.update_config(serde_json::from_value(serde_json::json!({
+            "hosts": {"api.example.test": {"id": 1, "targets": [], "scheme": "http", "certificate_domain": names.key()}}
+        })).unwrap());
+        assert_eq!(
+            manager
+                .get_cert_for_domain("api.example.test")
+                .await
+                .cert_pem,
+            b"bundle"
+        );
     }
 
     #[tokio::test]

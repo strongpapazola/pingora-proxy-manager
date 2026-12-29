@@ -121,10 +121,35 @@ Delete a location from a proxy host.
 ## SSL Certificates
 
 ### `GET /certs`
-List all managed certificates.
+List managed certificates. `domain` is the canonical comma-separated set of DNS names.
+Use that value unchanged as the host's `certificate_domain`. A certificate must cover
+the primary host and all its aliases. `used_by` lists the primary hosts using it.
 
 ### `POST /certs`
-Request a new certificate via Let's Encrypt.
+Request one Let's Encrypt certificate for up to 100 DNS names. For example, to cover
+an apex and its immediate subdomains, select a DNS provider that can validate both.
+
+```json
+{
+  "domain": "example.com, *.example.com",
+  "email": "ops@example.com",
+  "provider_id": 1
+}
+```
+
+Omit `provider_id` for HTTP-01. Every name must then reach this proxy on TCP port 80.
+Use ASCII DNS names or punycode, without schemes or ports. Do not include an explicit
+name already covered by a wildcard in the same request. A wildcard covers one label.
+
+The server normalizes case, trailing dots, duplicates and name order before issuance.
+It returns `400` for invalid input, `409` while Certbot is busy, or `202` when it starts
+the background job. Check `GET /certs` for the installed certificate. A `202` response
+alone does not confirm issuance. Keep the DNS provider for automatic renewal.
+
+### `DELETE /certs/{id}`
+Removes the full managed certificate and its local key. Reassign hosts first if
+the server returns `409`. Deletion does not revoke the certificate with the CA or
+remove Certbot's archive.
 
 ---
 

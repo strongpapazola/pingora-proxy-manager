@@ -1,7 +1,8 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useDnsProviders, type CreateDnsProviderReq } from "../../hooks/useDnsProviders";
-import { useCertificates, type Cert, type CreateCertReq } from "../../hooks/useCertificates";
+import { useCertificates, type Cert } from "../../hooks/useCertificates";
+import { IssueCertDialog } from "../hosts/IssueCertDialog";
 import { ApiError } from "@/lib/api";
 import {
   Table,
@@ -71,33 +72,11 @@ export function CertificatesTab() {
 
 function IssuedCertificates() {
   const { t } = useTranslation();
-  const { certs, requestCert, deleteCert, isDeleting, isLoading, isError } = useCertificates();
-  const { dnsProviders } = useDnsProviders();
+  const { certs, deleteCert, isDeleting, isLoading, isError } = useCertificates(true);
   const [isCreateOpen, setIsCreateOpen] = useState(false);
-  const [newCert, setNewCert] = useState<CreateCertReq>({
-    domain: "",
-    email: "",
-    provider_id: undefined,
-  });
-
-  const handleRequest = async () => {
-    if (!newCert.domain || !newCert.email) {
-      toast.error(t('certificates.domainEmailRequired'));
-      return;
-    }
-    try {
-      await requestCert(newCert);
-      toast.success(t('certificates.certRequested'));
-      setIsCreateOpen(false);
-      setNewCert({ domain: "", email: "", provider_id: undefined });
-    } catch (e) {
-      toast.error(t('certificates.certRequestFailed'));
-      console.error(e);
-    }
-  };
 
   const handleDelete = async (cert: Cert) => {
-    if (!confirm(t("certificates.deleteCertificateConfirm", { domain: cert.domain }))) return;
+    if (!confirm(t("certificates.deleteCertificateConfirm", { domain: cert.domain.split(",").join(", ") }))) return;
     try {
       await deleteCert(cert.id);
       toast.success(t("certificates.certificateDeleted"));
@@ -119,69 +98,12 @@ function IssuedCertificates() {
             {t('certificates.issuedCertsDesc')}
           </p>
         </div>
-        <Dialog open={isCreateOpen} onOpenChange={setIsCreateOpen}>
-          <DialogTrigger asChild>
-            <Button>
-              <Plus className="mr-2 h-4 w-4" /> {t('certificates.requestCertificate')}
-            </Button>
-          </DialogTrigger>
-          <DialogContent className="sm:max-w-[500px]">
-            <DialogHeader>
-              <DialogTitle>{t('certificates.requestLetsEncrypt')}</DialogTitle>
-            </DialogHeader>
-            <div className="grid gap-4 py-4">
-              <div className="grid gap-2">
-                <Label htmlFor="domain">{t('certificates.domainNames')}</Label>
-                <Input
-                  id="domain"
-                  placeholder={t('certificates.domainPlaceholder')}
-                  value={newCert.domain}
-                  onChange={(e) => setNewCert({ ...newCert, domain: e.target.value })}
-                />
-                <p className="text-xs text-muted-foreground">
-                  {t('certificates.wildcardNote')}
-                </p>
-              </div>
-              <div className="grid gap-2">
-                <Label htmlFor="email">{t('certificates.emailAddress')}</Label>
-                <Input
-                  id="email"
-                  type="email"
-                  placeholder={t('certificates.emailPlaceholder')}
-                  value={newCert.email}
-                  onChange={(e) => setNewCert({ ...newCert, email: e.target.value })}
-                />
-              </div>
-              <div className="grid gap-2">
-                <Label htmlFor="provider">{t('certificates.dnsProviderOptional')}</Label>
-                <Select
-                  value={newCert.provider_id?.toString()}
-                  onValueChange={(val) =>
-                    setNewCert({ ...newCert, provider_id: val === "http" ? undefined : Number(val) })
-                  }
-                >
-                  <SelectTrigger>
-                    <SelectValue placeholder={t('certificates.useHttp01')} />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="http">{t('certificates.useHttp01NoDns')}</SelectItem>
-                    {dnsProviders.map((p) => (
-                      <SelectItem key={p.id} value={p.id.toString()}>
-                        {p.name} ({p.provider_type})
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-                <p className="text-xs text-muted-foreground">
-                  {t('certificates.dns01Note')}
-                </p>
-              </div>
-            </div>
-            <DialogFooter>
-              <Button onClick={handleRequest}>{t('certificates.request')}</Button>
-            </DialogFooter>
-          </DialogContent>
-        </Dialog>
+        <Button onClick={() => setIsCreateOpen(true)}>
+          <Plus className="mr-2 h-4 w-4" /> {t('certificates.requestCertificate')}
+        </Button>
+        {isCreateOpen && (
+          <IssueCertDialog domain={null} open={isCreateOpen} onOpenChange={setIsCreateOpen} />
+        )}
       </div>
 
       <div className="rounded-md border">
@@ -209,13 +131,15 @@ function IssuedCertificates() {
                 const isWarning = daysLeft < 30;
                 const hosts = cert.used_by ?? [];
                 const inUse = hosts.length > 0;
-                const deleteLabel = t("certificates.deleteCertificate", { domain: cert.domain });
+                const deleteLabel = t("certificates.deleteCertificate", { domain: cert.domain.split(",").join(", ") });
 
                 return (
                   <TableRow key={cert.id}>
                     <TableCell className="font-medium flex items-center gap-2">
                       <Globe className="h-4 w-4 text-blue-500" />
-                      {cert.domain}
+                      <div className="grid gap-1">
+                        {cert.domain.split(",").map(name => <span key={name}>{name}</span>)}
+                      </div>
                     </TableCell>
                     <TableCell>
                       {new Date(cert.expires_at * 1000).toLocaleDateString()} 
@@ -298,8 +222,8 @@ function DnsProviders() {
         await deleteDnsProvider(id);
         toast.success(t('certificates.dnsProviderDeleted'));
       } catch (e) {
-        toast.error(t('certificates.dnsProviderDeleteFailed'));
-        console.error(e);
+        toast.error(t(e instanceof ApiError && e.status === 409
+          ? "certificates.providerBusy" : "certificates.dnsProviderDeleteFailed"));
       }
     }
   };

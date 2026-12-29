@@ -19,6 +19,8 @@ import {
 } from "@/components/ui/select";
 import { useDnsProviders } from "@/hooks/useDnsProviders";
 import { useCertificates } from "@/hooks/useCertificates";
+import { parseCertificateNames } from "@/lib/certificateNames";
+import { ApiError } from "@/lib/api";
 import { toast } from "sonner";
 import { RefreshCw } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -34,13 +36,18 @@ export function IssueCertDialog({ domain, open, onOpenChange }: IssueCertDialogP
   const { dnsProviders } = useDnsProviders();
   const { requestCert } = useCertificates();
 
-  const [email, setEmail] = useState("admin@example.com");
+  const [domains, setDomains] = useState(domain ?? "");
+  const [email, setEmail] = useState("");
   const [providerId, setProviderId] = useState<string>("http");
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   const handleRequest = async () => {
-    if (!domain) return;
-    if (!email) {
+    const parsed = parseCertificateNames(domains, providerId !== "http");
+    if (parsed.error) {
+      toast.error(t(`certificates.${parsed.error}`));
+      return;
+    }
+    if (!/^[^\s@]+@[^\s@.]+(?:\.[^\s@.]+)+$/.test(email.trim())) {
       toast.error(t('certificates.emailRequired'));
       return;
     }
@@ -48,15 +55,15 @@ export function IssueCertDialog({ domain, open, onOpenChange }: IssueCertDialogP
     setIsSubmitting(true);
     try {
       await requestCert({
-        domain,
-        email,
+        domain: parsed.domain,
+        email: email.trim(),
         provider_id: providerId === "http" ? undefined : Number(providerId),
       });
       toast.success(t('certificates.certRequested'));
       onOpenChange(false);
     } catch (e) {
-      toast.error(t('certificates.certRequestFailed'));
-      console.error(e);
+      toast.error(t(e instanceof ApiError && e.status === 409
+        ? "certificates.requestBusy" : "certificates.certRequestFailed"));
     } finally {
       setIsSubmitting(false);
     }
@@ -68,10 +75,15 @@ export function IssueCertDialog({ domain, open, onOpenChange }: IssueCertDialogP
         <DialogHeader>
           <DialogTitle>{t('certificates.issueCertificateTitle')}</DialogTitle>
           <DialogDescription>
-            {t('certificates.requestLetsEncrypt')} <strong>{domain}</strong>.
+            {t('certificates.domainHelp')}
           </DialogDescription>
         </DialogHeader>
         <div className="grid gap-4 py-4">
+          <div className="grid gap-2">
+            <Label htmlFor="cert-domains">{t("certificates.domainNames")}</Label>
+            <Input id="cert-domains" placeholder="example.com, *.example.com"
+              value={domains} onChange={event => setDomains(event.target.value)} />
+          </div>
           <div className="grid gap-2">
             <Label htmlFor="email">{t('certificates.emailAddress')}</Label>
             <Input

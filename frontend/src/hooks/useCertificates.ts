@@ -8,14 +8,7 @@ export interface Cert {
   used_by: string[];
 }
 
-export function certificateCoversHost(certificate: string, domain: string) {
-  const normalize = (name: string) => name.trim().replace(/\.$/, "").toLowerCase();
-  const host = normalize(domain);
-  const name = normalize(certificate);
-  const firstDot = host.indexOf(".");
-
-  return host === name || (firstDot > 0 && name === `*${host.slice(firstDot)}`);
-}
+export { certificateCoversHost } from "@/lib/certificateNames";
 
 export interface CreateCertReq {
   domain: string;
@@ -23,11 +16,13 @@ export interface CreateCertReq {
   provider_id?: number;
 }
 
-export function useCertificates() {
+export function useCertificates(refreshIssued = false) {
   const queryClient = useQueryClient();
 
   const query = useQuery({
     queryKey: ["certs"],
+    // Issuance continues after the 202 response. Refresh visible certificate lists.
+    refetchInterval: refreshIssued ? 15_000 : false,
     queryFn: async () => {
       return (await api.request("/certs")) as Cert[];
     },
@@ -41,9 +36,6 @@ export function useCertificates() {
       });
     },
     onSuccess: () => {
-      // 인증서 발급은 비동기 백그라운드 작업이므로 즉시 반영되지 않을 수 있음.
-      // 사용자에게 "요청됨" 알림을 보여주고, 나중에 목록을 갱신하도록 유도하거나 폴링을 고려해야 함.
-      // 여기서는 일단 쿼리 무효화만 수행.
       queryClient.invalidateQueries({ queryKey: ["certs"] });
     },
   });

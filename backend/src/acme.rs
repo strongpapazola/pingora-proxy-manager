@@ -1,6 +1,7 @@
+use crate::certificate_names::CertificateNames;
 use crate::db::{self, DbPool};
 use crate::state::AppState;
-use crate::tls_manager::certificate_domain;
+use openssl::{pkey::PKey, x509::X509};
 use std::error::Error;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -43,43 +44,31 @@ impl AcmeManager {
         }
     }
 
-    /// Requests a certificate using Certbot CLI.
-    /// If `provider_id` is provided, uses DNS-01 challenge.
-    /// Otherwise, defaults to HTTP-01 challenge using --webroot.
     pub async fn request_certificate(
         &self,
-        domain: &str,
+        names: CertificateNames,
         provider_id: Option<i64>,
     ) -> Result<(), Box<dyn Error>> {
-        self.issue_certificate(domain, provider_id, None).await
+        self.issue_certificate(names, provider_id, None).await
     }
 
     pub async fn renew_certificate(&self, cert: &db::CertRow) -> Result<(), Box<dyn Error>> {
-        self.issue_certificate(&cert.domain, cert.provider_id, Some(cert.id))
+        let names = CertificateNames::for_request(&cert.domain, cert.provider_id)?;
+        let _guard = self.state.acme_lock.lock().await;
+        self.issue_certificate(names, cert.provider_id, Some(cert.id))
             .await
     }
 
     async fn issue_certificate(
         &self,
-        domain: &str,
+        names: CertificateNames,
         provider_id: Option<i64>,
         renewal_id: Option<i64>,
     ) -> Result<(), Box<dyn Error>> {
-        let domain = certificate_domain(domain).ok_or("Invalid certificate domain")?;
-        tracing::info!("🔐 Requesting certificate for {} via Certbot", domain);
-
-        let mut cmd = Command::new("certbot");
-        cmd.env_remove("JWT_SECRET")
-            .env_remove("PPM_INITIAL_ADMIN_PASSWORD");
-
-        // Common Certbot arguments
-        cmd.arg("certonly")
-            .arg("-d")
-            .arg(&domain)
-            .arg("--email")
-            .arg(&self.contact_email)
-            .arg("--agree-tos")
-            .arg("--non-interactive");
+        let domain = names.key();
+        let live = Path::new("/etc/letsencrypt/live");
+        let lineage = certbot_lineage(live, &names).await?;
+        let mut cmd = certbot_command(&names, &lineage, &self.contact_email);
 
         // Keep the private file alive until Certbot exits.
         let mut credentials_file = None;
@@ -148,52 +137,45 @@ impl AcmeManager {
             cmd.arg("--webroot").arg("-w").arg(webroot_path);
         }
 
-        // 2. Execute Certbot
-        tracing::info!("🚀 Running Certbot command for {}", domain);
-
-        // Capture output (async)
-        let output = cmd.output().await?;
-
+        tracing::info!("Running Certbot for {}", domain);
+        let output = tokio::time::timeout(
+            std::time::Duration::from_secs(600),
+            cmd.kill_on_drop(true).output(),
+        )
+        .await??;
         drop(credentials_file);
-
         if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            tracing::error!("❌ Certbot failed: {}", stderr);
-            return Err(format!("Certbot failed: {}", stderr).into());
+            return Err(
+                format!("Certbot failed ({}). Check the Certbot log", output.status).into(),
+            );
         }
 
-        tracing::info!("✅ Certbot finished successfully.");
-
-        // 4. Locate and Copy Certificates
-        let clean_domain = domain.replace("*.", "");
-        let cert_base_path_exact = Path::new("/etc/letsencrypt/live").join(&domain);
-        let cert_base_path_wildcard = Path::new("/etc/letsencrypt/live").join(&clean_domain);
-
-        let cert_base_path = if fs::try_exists(&cert_base_path_exact).await.unwrap_or(false) {
-            cert_base_path_exact
-        } else if fs::try_exists(&cert_base_path_wildcard)
+        self.install_certificate(&names, &live.join(lineage), provider_id, renewal_id)
             .await
-            .unwrap_or(false)
-        {
-            cert_base_path_wildcard
-        } else {
-            return Err(format!(
-                "Certificates directory not found for {} at {:?} or {:?}",
-                domain, cert_base_path_exact, cert_base_path_wildcard
-            )
-            .into());
-        };
+    }
 
-        let privkey_path = cert_base_path.join("privkey.pem");
-        let fullchain_path = cert_base_path.join("fullchain.pem");
-
-        if !fs::try_exists(&privkey_path).await.unwrap_or(false)
-            || !fs::try_exists(&fullchain_path).await.unwrap_or(false)
-        {
-            return Err(format!("Certificates not found at {:?}", cert_base_path).into());
+    async fn install_certificate(
+        &self,
+        names: &CertificateNames,
+        issued_dir: &Path,
+        provider_id: Option<i64>,
+        renewal_id: Option<i64>,
+    ) -> Result<(), Box<dyn Error>> {
+        let domain = names.key();
+        let chain = fs::read(issued_dir.join("fullchain.pem")).await?;
+        let key = fs::read(issued_dir.join("privkey.pem")).await?;
+        let leaf = matching_leaf(&chain, names)?;
+        let private_key = PKey::private_key_from_pem(&key)?;
+        if !leaf.public_key()?.public_eq(&private_key) {
+            return Err("Certificate and private key do not match".into());
+        }
+        let der = leaf.to_der()?;
+        let (_, cert) = x509_parser::parse_x509_certificate(&der)?;
+        let expires_at = cert.validity().not_after.timestamp();
+        if !cert.validity().is_valid() {
+            return Err("Issued certificate is outside its validity period".into());
         }
 
-        // 5. Copy certificates to our local data directory
         let _cert_changes = self.state.cert_changes.lock().await;
         if let Some(id) = renewal_id {
             if !db::get_cert(&self.db_pool, &domain)
@@ -204,39 +186,243 @@ impl AcmeManager {
             }
         }
 
+        let dir = &self.state.cert_dir;
+        fs::create_dir_all(dir).await?;
+        let stem = names.file_stem();
+        let staged = tempfile::tempdir_in(dir)?;
+        let mut files = Vec::new();
+        for (ext, data) in [("key", &key), ("crt", &chain)] {
+            let path = dir.join(format!("{stem}.{ext}"));
+            let backup = staged.path().join(ext);
+            let old = match fs::hard_link(&path, &backup).await {
+                Ok(()) => Some(backup),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+                Err(e) => return Err(e.into()),
+            };
+            let mut file = tempfile::NamedTempFile::new_in(staged.path())?;
+            file.write_all(data)?;
+            files.push((file, path, old));
+        }
+
+        // Readers see either the previous pair or the fully validated replacement.
         let mut cache = self.state.cert_cache.write().await;
-        let local_cert_dir = &self.state.cert_dir;
-        if !fs::try_exists(local_cert_dir).await.unwrap_or(false) {
-            fs::create_dir_all(local_cert_dir).await?;
-        }
-
-        let local_key_path = local_cert_dir.join(format!("{}.key", domain));
-        let local_cert_path = local_cert_dir.join(format!("{}.crt", domain));
-
-        fs::copy(&privkey_path, &local_key_path).await?;
-        fs::copy(&fullchain_path, &local_cert_path).await?;
-        cache.remove(&domain);
-
-        tracing::info!("💾 Certificates copied to {:?}", local_cert_dir);
-
-        // 6. Update Database with Expiration Date
-        let cert_content = fs::read(&local_cert_path).await?;
-        if let Ok((_, pem)) = x509_parser::pem::parse_x509_pem(&cert_content) {
-            if let Ok(cert) = pem.parse_x509() {
-                let expires_at = cert.validity().not_after.timestamp();
-                db::upsert_cert(&self.db_pool, &domain, expires_at, provider_id).await?;
-                tracing::info!("📅 Certificate expiration updated in DB: {}", expires_at);
+        let mut replaced = Vec::new();
+        let result: Result<(), Box<dyn Error + Send + Sync>> = async {
+            for (file, path, old) in files {
+                file.persist(&path)?;
+                replaced.push((path, old));
             }
+            db::upsert_cert(&self.db_pool, &domain, expires_at, provider_id).await?;
+            Ok(())
+        }
+        .await;
+        if let Err(error) = result {
+            for (path, old) in replaced {
+                let restored = match old {
+                    Some(old) => fs::rename(old, path).await,
+                    None => fs::remove_file(path).await,
+                };
+                if let Err(e) = restored {
+                    let backup = staged.keep();
+                    tracing::error!(?backup, %e, "Failed to roll back certificate files");
+                    break;
+                }
+            }
+            return Err(error);
         }
 
+        cache.pairs.remove(&domain);
+        cache.index(&domain);
+        tracing::info!(domain, expires_at, "Installed certificate");
         Ok(())
     }
 }
 
+fn matching_leaf(pem: &[u8], names: &CertificateNames) -> Result<X509, Box<dyn Error>> {
+    let leaf = X509::stack_from_pem(pem)?
+        .into_iter()
+        .next()
+        .ok_or("Empty certificate chain")?;
+    let sans = leaf.subject_alt_names().ok_or("Certificate has no SANs")?;
+    let dns_names = sans
+        .iter()
+        .filter_map(|san| san.dnsname())
+        .collect::<Vec<_>>();
+    if dns_names.len() != names.domains().len()
+        || !names
+            .domains()
+            .iter()
+            .all(|domain| dns_names.iter().any(|san| san.eq_ignore_ascii_case(domain)))
+    {
+        return Err("Issued certificate names do not match the request".into());
+    }
+    Ok(leaf)
+}
+
+async fn certbot_lineage(live: &Path, names: &CertificateNames) -> std::io::Result<String> {
+    // Reuse a legacy Certbot directory only when it holds this exact certificate set.
+    let id = names.lineage_id();
+    if let [name] = names.domains() {
+        let base = name.strip_prefix("*.").unwrap_or(name);
+        if !fs::try_exists(live.join(&id)).await? {
+            match fs::read(live.join(base).join("fullchain.pem")).await {
+                Ok(chain) if matching_leaf(&chain, names).is_ok() => return Ok(base.to_owned()),
+                Err(e)
+                    if e.kind() == std::io::ErrorKind::NotFound
+                        && !fs::try_exists(live.join(base)).await? =>
+                {
+                    return Ok(base.to_owned())
+                }
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+                _ => {}
+            }
+        }
+    }
+    Ok(id)
+}
+
+fn certbot_command(names: &CertificateNames, lineage: &str, email: &str) -> Command {
+    let mut cmd = Command::new("certbot");
+    cmd.env_remove("JWT_SECRET")
+        .env_remove("PPM_INITIAL_ADMIN_PASSWORD");
+    cmd.arg("certonly").arg("--cert-name").arg(lineage);
+    for domain in names.domains() {
+        cmd.arg("-d").arg(domain);
+    }
+    cmd.arg("--email")
+        .arg(email)
+        .arg("--agree-tos")
+        .arg("--non-interactive");
+    cmd
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{http01_token_path, is_valid_http01_token, HTTP01_WEBROOT};
-    use std::path::Path;
+    use super::*;
+    use openssl::{
+        asn1::Asn1Time, hash::MessageDigest, rsa::Rsa, x509::extension::SubjectAlternativeName,
+    };
+
+    fn write_pair(dir: &Path, names: &[&str]) -> Vec<u8> {
+        let key = PKey::from_rsa(Rsa::generate(2048).unwrap()).unwrap();
+        let mut builder = X509::builder().unwrap();
+        builder.set_version(2).unwrap();
+        builder.set_pubkey(&key).unwrap();
+        builder
+            .set_not_before(&Asn1Time::days_from_now(0).unwrap())
+            .unwrap();
+        builder
+            .set_not_after(&Asn1Time::days_from_now(30).unwrap())
+            .unwrap();
+        let mut san = SubjectAlternativeName::new();
+        for name in names {
+            san.dns(name);
+        }
+        let ext = san.build(&builder.x509v3_context(None, None)).unwrap();
+        builder.append_extension(ext).unwrap();
+        builder.sign(&key, MessageDigest::sha256()).unwrap();
+        let chain = builder.build().to_pem().unwrap();
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(dir.join("fullchain.pem"), &chain).unwrap();
+        std::fs::write(
+            dir.join("privkey.pem"),
+            key.private_key_to_pem_pkcs8().unwrap(),
+        )
+        .unwrap();
+        chain
+    }
+
+    #[tokio::test]
+    async fn certbot_uses_separate_arguments_and_an_unambiguous_lineage() {
+        let live = tempfile::tempdir().unwrap();
+        write_pair(&live.path().join("example.test"), &["*.example.test"]);
+        let wildcard = CertificateNames::parse("*.example.test").unwrap();
+        let apex = CertificateNames::parse("example.test").unwrap();
+        assert_eq!(
+            certbot_lineage(live.path(), &wildcard).await.unwrap(),
+            "example.test"
+        );
+        assert_ne!(
+            certbot_lineage(live.path(), &apex).await.unwrap(),
+            "example.test"
+        );
+        for input in [
+            "*.example.test, example.test",
+            "example.test, www.example.test, other.test",
+        ] {
+            let names = CertificateNames::parse(input).unwrap();
+            let lineage = certbot_lineage(live.path(), &names).await.unwrap();
+            assert_eq!(lineage, names.lineage_id());
+            let cmd = certbot_command(&names, &lineage, "test@example.test");
+            let args = cmd
+                .as_std()
+                .get_args()
+                .map(|arg| arg.to_str().unwrap())
+                .collect::<Vec<_>>();
+            assert_eq!(&args[..3], &["certonly", "--cert-name", lineage.as_str()]);
+            let domains = args
+                .windows(2)
+                .filter(|pair| pair[0] == "-d")
+                .map(|pair| pair[1])
+                .collect::<Vec<_>>();
+            assert_eq!(domains, names.domains());
+        }
+    }
+
+    #[tokio::test]
+    async fn install_and_renew_validate_the_complete_set_before_replacing_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let names = CertificateNames::parse("example.test, *.example.test").unwrap();
+        let issued = tmp.path().join(names.lineage_id());
+        let domains = ["*.example.test", "example.test"];
+        let original = write_pair(&issued, &domains);
+        let pool = db::init_db("sqlite::memory:").await.unwrap();
+        let mut state = AppState::new();
+        state.cert_dir = tmp.path().join("installed");
+        let dest = state.cert_dir.join(format!("{}.crt", names.file_stem()));
+        let manager = AcmeManager::new(Arc::new(state), pool.clone(), "test@example.test".into());
+        manager
+            .install_certificate(&names, &issued, Some(1), None)
+            .await
+            .unwrap();
+        let row = db::get_cert(&pool, &names.key()).await.unwrap().unwrap();
+        assert_eq!(
+            CertificateNames::for_request(&row.domain, row.provider_id).unwrap(),
+            names
+        );
+        assert_eq!(fs::read(&dest).await.unwrap(), original);
+        assert!(manager
+            .state
+            .cert_cache
+            .read()
+            .await
+            .candidates("a.example.test", None)
+            .contains(&row.domain));
+        write_pair(&issued, &["example.test"]);
+        assert!(manager
+            .install_certificate(&names, &issued, Some(1), Some(row.id))
+            .await
+            .is_err());
+        fs::write(issued.join("fullchain.pem"), &original)
+            .await
+            .unwrap();
+        assert!(manager
+            .install_certificate(&names, &issued, Some(1), Some(row.id))
+            .await
+            .is_err());
+        assert_eq!(fs::read(&dest).await.unwrap(), original);
+        let renewed = write_pair(&issued, &domains);
+        manager
+            .install_certificate(&names, &issued, Some(1), Some(row.id))
+            .await
+            .unwrap();
+        assert_eq!(fs::read(&dest).await.unwrap(), renewed);
+        assert_eq!(db::get_all_certs(&pool).await.unwrap().len(), 1);
+        assert_eq!(
+            db::get_cert(&pool, &names.key()).await.unwrap().unwrap().id,
+            row.id
+        );
+    }
 
     #[test]
     fn maps_http01_token_to_certbot_webroot_layout() {

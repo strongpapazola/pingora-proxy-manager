@@ -90,17 +90,17 @@ export function HostsTab() {
           key={editingHost.host.domain}
           host={editingHost.host}
           initialTab={editingHost.tab}
-          onIssueCert={() => handleIssueCert(editingHost.host.domain)}
+          onIssueCert={handleIssueCert}
           open={isEditOpen}
           onOpenChange={setIsEditOpen}
         />
       )}
 
-       <IssueCertDialog
+       {isCertOpen && <IssueCertDialog
          domain={certDomain}
          open={isCertOpen}
          onOpenChange={setIsCertOpen}
-       />
+       />}
     </Card>
   );
 }

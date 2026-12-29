@@ -7,6 +7,7 @@ use crate::api::{
     ApiState,
 };
 use crate::auth::Claims;
+use crate::certificate_names::CertificateNames;
 use crate::db;
 use crate::error::AppError;
 use crate::tls_manager::{certificate_covers_domain, certificate_domain};
@@ -148,8 +149,14 @@ pub async fn add_host(
 
     let certificate = match payload.certificate_domain.as_ref() {
         Some(Some(name)) => {
-            let name = certificate_domain(name)
-                .ok_or_else(|| AppError::BadRequest("Invalid certificate name".to_string()))?;
+            let name = if name.contains(',') {
+                CertificateNames::parse(name)
+                    .map_err(|e| AppError::BadRequest(e.into()))?
+                    .key()
+            } else {
+                certificate_domain(name)
+                    .ok_or_else(|| AppError::BadRequest("Invalid certificate name".to_string()))?
+            };
             if db::get_cert(&state.db_pool, &name).await?.is_none() {
                 return Err(AppError::BadRequest(
                     "The selected certificate is unavailable".to_string(),

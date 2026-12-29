@@ -2,6 +2,7 @@ mod acme;
 mod api;
 mod auth;
 mod bootstrap;
+mod certificate_names;
 mod config;
 mod constants;
 mod db;
@@ -59,6 +60,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         // 2. DB 초기화
         let db_url = "sqlite:data/data.db?mode=rwc";
         let pool = bootstrap::db::init_db(db_url).await?;
+        {
+            let certs = db::get_all_certs(&pool).await?;
+            let mut cache = state_for_init.cert_cache.write().await;
+            for cert in certs {
+                cache.index(&cert.domain);
+            }
+        }
+
         // 3. 초기 상태 로드
         match crate::config::loader::ConfigLoader::load_from_db(&pool).await {
             Ok(config) => {
