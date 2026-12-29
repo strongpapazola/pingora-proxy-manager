@@ -27,6 +27,7 @@ use handlers::users::*;
 
 #[derive(Clone)]
 pub struct ApiState {
+    pub jwt: Arc<crate::auth::JwtKeys>,
     pub app_state: Arc<AppState>,
     pub db_pool: DbPool,
     pub prometheus_handle: PrometheusHandle,
@@ -39,8 +40,10 @@ pub fn router(
     db_pool: DbPool,
     prometheus_handle: PrometheusHandle,
     stream_manager: Arc<StreamManager>,
+    jwt: crate::auth::JwtKeys,
 ) -> Router {
     let state = ApiState {
+        jwt: Arc::new(jwt),
         app_state,
         db_pool,
         prometheus_handle,
@@ -152,6 +155,136 @@ mod tests {
     use metrics_exporter_prometheus::PrometheusBuilder;
     use serde_json::json;
 
+    fn test_server(state: Arc<AppState>, pool: DbPool) -> TestServer {
+        let streams = Arc::new(StreamManager::new(pool.clone()));
+        let metrics = PrometheusBuilder::new().build_recorder().handle();
+        let jwt =
+            crate::auth::JwtKeys::new("disposable-key-for-isolated-authentication-tests").unwrap();
+        TestServer::new(router(state, pool, metrics, streams, jwt)).unwrap()
+    }
+
+    async fn login(server: &TestServer, username: &str, password: &str) -> String {
+        let response = server
+            .post("/api/login")
+            .json(&json!({ "username":username, "password":password }))
+            .await;
+        response.assert_status(StatusCode::OK);
+        response.json::<serde_json::Value>()["token"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    }
+
+    async fn operator_server(state: Arc<AppState>, pool: DbPool) -> TestServer {
+        let hash = bcrypt::hash("operator-fixture", 4).unwrap();
+        crate::db::create_user_with_role(&pool, "operator", &hash, "operator")
+            .await
+            .unwrap();
+        let mut server = test_server(state, pool);
+        let token = login(&server, "operator", "operator-fixture").await;
+        server.add_header(
+            AUTHORIZATION,
+            HeaderValue::from_str(&format!("Bearer {token}")).unwrap(),
+        );
+        server
+    }
+
+    #[tokio::test]
+    async fn role_password_and_deletion_revoke_sessions_across_restarts() {
+        let pool = crate::db::init_db("sqlite::memory:").await.unwrap();
+        let hash = bcrypt::hash("fixture-pass", 4).unwrap();
+        crate::db::create_user_with_role(&pool, "owner", &hash, "admin")
+            .await
+            .unwrap();
+        let id = crate::db::create_user_with_role(&pool, "staff", &hash, "operator")
+            .await
+            .unwrap();
+        let path = format!("/api/users/{id}");
+        let server = test_server(Arc::new(AppState::new()), pool.clone());
+        let owner = login(&server, "owner", "fixture-pass").await;
+        let old = login(&server, "staff", "fixture-pass").await;
+        server
+            .get("/api/hosts")
+            .authorization_bearer(&old)
+            .await
+            .assert_status(StatusCode::OK);
+        server
+            .put(&path)
+            .authorization_bearer(&owner)
+            .json(&json!({"role":"viewer","password":"short"}))
+            .await
+            .assert_status(StatusCode::BAD_REQUEST);
+        server
+            .get("/api/hosts")
+            .authorization_bearer(&old)
+            .await
+            .assert_status(StatusCode::OK);
+        for role in ["viewer", "operator"] {
+            server
+                .put(&path)
+                .authorization_bearer(&owner)
+                .json(&json!({"role":role}))
+                .await
+                .assert_status(StatusCode::OK);
+            server
+                .get("/api/hosts")
+                .authorization_bearer(&old)
+                .await
+                .assert_status(StatusCode::UNAUTHORIZED);
+        }
+        let current = login(&server, "staff", "fixture-pass").await;
+        server
+            .put(&path)
+            .authorization_bearer(&owner)
+            .json(&json!({"password":"admin-reset-pass"}))
+            .await
+            .assert_status(StatusCode::OK);
+        server
+            .get("/api/users/me")
+            .authorization_bearer(&current)
+            .await
+            .assert_status(StatusCode::UNAUTHORIZED);
+        let reset = login(&server, "staff", "admin-reset-pass").await;
+        server
+            .put("/api/users/me/password")
+            .authorization_bearer(&reset)
+            .json(&json!({
+                "current_password":"admin-reset-pass", "new_password":"staff-final-pass"
+            }))
+            .await
+            .assert_status(StatusCode::OK);
+        let server = test_server(Arc::new(AppState::new()), pool.clone());
+        server
+            .get("/api/users/me")
+            .authorization_bearer(&reset)
+            .await
+            .assert_status(StatusCode::UNAUTHORIZED);
+        let last = login(&server, "staff", "staff-final-pass").await;
+        server
+            .delete(&path)
+            .authorization_bearer(&owner)
+            .await
+            .assert_status(StatusCode::OK);
+        server
+            .get("/api/hosts")
+            .authorization_bearer(&last)
+            .await
+            .assert_status(StatusCode::UNAUTHORIZED);
+        crate::db::create_user_with_role(&pool, "staff", &hash, "operator")
+            .await
+            .unwrap();
+        server
+            .get("/api/hosts")
+            .authorization_bearer(&old)
+            .await
+            .assert_status(StatusCode::UNAUTHORIZED);
+        server
+            .get("/api/users")
+            .authorization_bearer(&owner)
+            .await
+            .assert_status(StatusCode::OK);
+    }
+
     #[tokio::test]
     async fn host_controls_preserve_config_and_apply_selected_certificate() {
         let pool = crate::db::init_db("sqlite::memory:").await.unwrap();
@@ -177,14 +310,7 @@ mod tests {
                 std::fs::write(temp.path().join(format!("{name}.{ext}")), b"test fixture").unwrap();
             }
         }
-        let streams = Arc::new(StreamManager::new(pool.clone()));
-        let metrics = PrometheusBuilder::new().build_recorder().handle();
-        let mut server = TestServer::new(router(state.clone(), pool, metrics, streams)).unwrap();
-        let token = crate::auth::create_jwt("operator", 1, "operator").unwrap();
-        server.add_header(
-            AUTHORIZATION,
-            HeaderValue::from_str(&format!("Bearer {token}")).unwrap(),
-        );
+        let server = operator_server(state.clone(), pool).await;
 
         let target = "localhost:8080";
         let hosts_path = "/api/hosts";

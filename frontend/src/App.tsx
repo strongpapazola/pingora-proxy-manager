@@ -1,4 +1,4 @@
-import { useState, createContext, useContext } from "react";
+import { useState, useEffect } from "react";
 import { Toaster, toast } from "sonner";
 import { useTranslation } from "react-i18next";
 import {
@@ -27,26 +27,10 @@ import { CertificatesTab } from "@/components/dns/CertificatesTab";
 import { LanguageSwitcher } from "@/components/layout/LanguageSwitcher";
 import { ModeToggle } from "@/components/mode-toggle";
 import { UserNav } from "@/components/layout/UserNav";
-import { useCurrentUser, type User } from "@/hooks/useUsers";
+import { AuthContext } from "@/hooks/useAuth";
+import { useCurrentUser } from "@/hooks/useUsers";
 import { api } from "@/lib/api";
 import ppnIcon from '@/assets/ppnicon.png';
-
-// 권한 컨텍스트
-interface AuthContextType {
-  user: User | null | undefined;
-  isAdmin: boolean;
-  canManageHosts: boolean;
-  isLoading: boolean;
-}
-
-const AuthContext = createContext<AuthContextType>({
-  user: null,
-  isAdmin: false,
-  canManageHosts: false,
-  isLoading: true,
-});
-
-export const useAuth = () => useContext(AuthContext);
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -66,6 +50,17 @@ function App() {
   const [loginPw, setLoginPw] = useState("");
   const [loginLoading, setLoginLoading] = useState(false);
 
+  useEffect(() => {
+    const syncSession = (event: StorageEvent) => {
+      if ((event.key === "token" || event.key === null) && api.getToken() !== token) {
+        queryClient.clear();
+        window.location.reload();
+      }
+    };
+    window.addEventListener("storage", syncSession);
+    return () => window.removeEventListener("storage", syncSession);
+  }, [token]);
+
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setLoginLoading(true);
@@ -78,6 +73,8 @@ function App() {
       
       if (res.ok) {
         const data = await res.json();
+        queryClient.clear();
+        setLoginPw("");
         api.setToken(data.token);
         setToken(data.token);
         toast.success(t('login.welcomeBack', { username: loginId }));
@@ -93,6 +90,9 @@ function App() {
 
   const handleLogout = () => {
     api.removeToken();
+    queryClient.clear();
+    setLoginId("");
+    setLoginPw("");
     setToken(null);
     toast.info(t('login.loggedOut'));
   };

@@ -45,6 +45,10 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 
+function validPassword(password: string) {
+  return Array.from(password.trim()).length >= 12 && new TextEncoder().encode(password).length <= 72;
+}
+
 export function UsersTab() {
   const { t } = useTranslation();
   
@@ -77,6 +81,10 @@ export function UsersTab() {
       toast.error(t('users.usernamePasswordRequired'));
       return;
     }
+    if (!validPassword(newPassword)) {
+      toast.error(t('users.passwordRule'));
+      return;
+    }
 
     try {
       await createUser.mutateAsync({
@@ -96,6 +104,10 @@ export function UsersTab() {
 
   const handleEdit = async () => {
     if (!editingUser) return;
+    if (editPassword && !validPassword(editPassword)) {
+      toast.error(t('users.passwordRule'));
+      return;
+    }
 
     const data: { password?: string; role?: string } = {};
     if (editPassword) data.password = editPassword;
@@ -196,6 +208,7 @@ export function UsersTab() {
                   onChange={(e) => setNewPassword(e.target.value)}
                   placeholder={t('users.password')}
                 />
+                <p className="text-xs text-muted-foreground">{t('users.passwordRule')}</p>
               </div>
               <div className="space-y-2">
                 <Label htmlFor="role">{t('users.role')}</Label>
@@ -324,6 +337,7 @@ export function UsersTab() {
                 onChange={(e) => setEditPassword(e.target.value)}
                 placeholder={t('users.leaveBlank')}
               />
+              <p className="text-xs text-muted-foreground">{t('users.passwordRule')}</p>
             </div>
           </div>
           <DialogFooter>

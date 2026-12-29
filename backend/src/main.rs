@@ -36,6 +36,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // 0. .env 파일 로드 (가장 먼저 실행)
     dotenvy::dotenv().ok();
+    let jwt = auth::JwtKeys::from_env()?;
 
     // 1. 로깅 초기화 (File + Stdout)
     let _guard = bootstrap::logging::init_logging();
@@ -58,7 +59,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         // 2. DB 초기화
         let db_url = "sqlite:data/data.db?mode=rwc";
         let pool = bootstrap::db::init_db(db_url).await?;
-
         // 3. 초기 상태 로드
         match crate::config::loader::ConfigLoader::load_from_db(&pool).await {
             Ok(config) => {
@@ -86,6 +86,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 pool_for_api,
                 recorder_handle_for_api,
                 stream_manager_for_api,
+                jwt,
             );
             let listener =
                 match tokio::net::TcpListener::bind(constants::network::API_PORT_STR).await {

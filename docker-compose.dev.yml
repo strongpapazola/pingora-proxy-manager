@@ -14,6 +14,7 @@ services:
       - ./letsencrypt:/etc/letsencrypt
       - ./logs:/app/logs        # Logs
     environment:
-      - JWT_SECRET=dev_secret_key
+      - JWT_SECRET=${JWT_SECRET:?Set JWT_SECRET to a random secret of at least 32 bytes}
+      - PPM_INITIAL_ADMIN_PASSWORD=${PPM_INITIAL_ADMIN_PASSWORD:-}
       - RUST_LOG=debug
       - PPM_TRUSTED_PROXY_IPS=${PPM_TRUSTED_PROXY_IPS:-127.0.0.1}

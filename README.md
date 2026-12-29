@@ -55,7 +55,7 @@ The fastest way to get started is using **Docker Compose**.
 ```yaml
 services:
   pingora-proxy:
-    image: dduldduck/pingora-proxy-manager:latest
+    build: .
     container_name: pingora-proxy
     restart: always
     network_mode: host # Recommended for performance & L4 streams
@@ -64,7 +64,8 @@ services:
       - ./letsencrypt:/etc/letsencrypt # Certbot account, renewal, and live cert state
       - ./logs:/app/logs        # Access Logs
     environment:
-      - JWT_SECRET=changeme_in_production_please
+      - JWT_SECRET=${JWT_SECRET:?Set JWT_SECRET}
+      - PPM_INITIAL_ADMIN_PASSWORD=${PPM_INITIAL_ADMIN_PASSWORD:-}
       - RUST_LOG=info
 ```
 
@@ -101,18 +102,19 @@ PPM_TRUSTED_PROXY_IPS=127.0.0.1,10.0.0.10
 
 ### 2. Start the Service
 
+Follow the [authentication setup](wiki/Deployment.md#authentication) before starting.
+Set a unique `JWT_SECRET` of at least 32 bytes. A new database or an installation
+still using the old default admin password also needs `PPM_INITIAL_ADMIN_PASSWORD`.
+
 ```bash
 docker compose up -d
 ```
 
 ### 3. Access Dashboard
 
-Visit **http://localhost:81** (or your server IP) and log in:
-
-*   **Username:** `admin`
-*   **Password:** `changeme`
-
-> ⚠️ **Important:** Please change your password immediately after logging in.
+Visit **http://localhost:81**. On a new installation sign in as `admin` with the
+password you supplied. Remove the bootstrap password from the container environment
+after setup. Existing users retain their credentials and must sign in again after upgrade.
 
 ## 📚 Documentation
 

@@ -16,12 +16,12 @@ Welcome to Pingora Proxy Manager! This guide will help you get your proxy up and
 ## Installation
 
 ### Using Docker Compose (Recommended)
-Create a `docker-compose.yml` file:
+From the repository root, configure [authentication](Deployment.md#authentication) and use the following Compose settings.
 
 ```yaml
 services:
   pingora-proxy:
-    image: dduldduck/pingora-proxy-manager:latest
+    build: .
     container_name: pingora-proxy
     restart: always
     ports:
@@ -33,7 +33,8 @@ services:
       - ./letsencrypt:/etc/letsencrypt
       - ./logs:/app/logs
     environment:
-      - JWT_SECRET=your_super_secret_key
+      - JWT_SECRET=${JWT_SECRET:?Set JWT_SECRET}
+      - PPM_INITIAL_ADMIN_PASSWORD=${PPM_INITIAL_ADMIN_PASSWORD:-}
       - RUST_LOG=info
 ```
 
@@ -46,10 +47,8 @@ If you plan to use Let's Encrypt, keep both volumes mounted. `/app/data` stores 
 
 ## First Login
 1. Open your browser and navigate to `http://your-server-ip:81`.
-2. Log in with the default credentials:
-   - **Username**: `admin`
-   - **Password**: `changeme`
-3. **Important**: Change your password immediately in the user settings.
+2. Sign in as `admin` with the password supplied in `PPM_INITIAL_ADMIN_PASSWORD`.
+3. Remove the bootstrap password from the container environment and recreate the container. Keep `JWT_SECRET` stable across restarts.
 
 ## Creating Your First Proxy Host
 1. Go to the **Proxy Hosts** tab.

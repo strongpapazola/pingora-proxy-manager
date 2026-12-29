@@ -281,7 +281,7 @@ pub async fn init_db(db_url: &str) -> Result<DbPool, Box<dyn Error>> {
     }
     migration.commit().await?;
 
-    // 사용자 테이블 생성 (로그인용) - role 추가
+    let mut migration = pool.begin_with("BEGIN IMMEDIATE").await?;
     sqlx::query(
         r#"
         CREATE TABLE IF NOT EXISTS users (
@@ -290,25 +290,56 @@ pub async fn init_db(db_url: &str) -> Result<DbPool, Box<dyn Error>> {
             password_hash TEXT NOT NULL,
             role TEXT NOT NULL DEFAULT 'viewer',
             created_at INTEGER NOT NULL DEFAULT (strftime('%s', 'now')),
-            last_login INTEGER
+            last_login INTEGER,
+            session_version INTEGER NOT NULL DEFAULT 0
         );
         "#,
     )
-    .execute(&pool)
+    .execute(&mut *migration)
     .await?;
-
-    // 마이그레이션: role 컬럼 추가 (기존 DB 호환성)
-    let _ = sqlx::query("ALTER TABLE users ADD COLUMN role TEXT NOT NULL DEFAULT 'admin'")
-        .execute(&pool)
-        .await;
-    let _ = sqlx::query(
-        "ALTER TABLE users ADD COLUMN created_at INTEGER NOT NULL DEFAULT (strftime('%s', 'now'))",
+    let columns: Vec<String> = sqlx::query_scalar("SELECT name FROM pragma_table_info('users')")
+        .fetch_all(&mut *migration)
+        .await?;
+    for (name, statement) in [
+        (
+            "role",
+            "ALTER TABLE users ADD COLUMN role TEXT NOT NULL DEFAULT 'viewer'",
+        ),
+        (
+            "created_at",
+            "ALTER TABLE users ADD COLUMN created_at INTEGER NOT NULL DEFAULT 0",
+        ),
+        (
+            "last_login",
+            "ALTER TABLE users ADD COLUMN last_login INTEGER",
+        ),
+        (
+            "session_version",
+            "ALTER TABLE users ADD COLUMN session_version INTEGER NOT NULL DEFAULT 0",
+        ),
+    ] {
+        if !columns.iter().any(|column| column == name) {
+            sqlx::query(statement).execute(&mut *migration).await?;
+            if name == "role" {
+                sqlx::query("UPDATE users SET role = 'admin' WHERE username = 'admin'")
+                    .execute(&mut *migration)
+                    .await?;
+            }
+        }
+    }
+    // Invalidate sessions in the same transaction, including during password migration.
+    sqlx::query(
+        "CREATE TRIGGER IF NOT EXISTS revoke_user_sessions
+         AFTER UPDATE OF role, password_hash, username ON users
+         WHEN OLD.role IS NOT NEW.role OR OLD.password_hash IS NOT NEW.password_hash
+              OR OLD.username IS NOT NEW.username
+         BEGIN
+            UPDATE users SET session_version = OLD.session_version + 1 WHERE id = NEW.id;
+         END",
     )
-    .execute(&pool)
-    .await;
-    let _ = sqlx::query("ALTER TABLE users ADD COLUMN last_login INTEGER")
-        .execute(&pool)
-        .await;
+    .execute(&mut *migration)
+    .await?;
+    migration.commit().await?;
 
     // 감사 로그(Audit Log) 테이블 생성
     sqlx::query(

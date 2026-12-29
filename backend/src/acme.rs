@@ -69,6 +69,8 @@ impl AcmeManager {
         tracing::info!("🔐 Requesting certificate for {} via Certbot", domain);
 
         let mut cmd = Command::new("certbot");
+        cmd.env_remove("JWT_SECRET")
+            .env_remove("PPM_INITIAL_ADMIN_PASSWORD");
 
         // Common Certbot arguments
         cmd.arg("certonly")

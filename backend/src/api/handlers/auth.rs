@@ -32,8 +32,10 @@ pub async fn login_handler(
         )
         .await;
 
-        let token = auth::create_jwt(&payload.username, user.id, &user.role)
-            .map_err(|e| AppError::Auth(format!("{:?}", e)))?;
+        let token = state
+            .jwt
+            .issue(&user)
+            .map_err(|_| AppError::Config("Could not issue session".into()))?;
         Ok(Json(LoginRes { token }))
     } else {
         Err(AppError::Auth("Invalid username or password".to_string()))

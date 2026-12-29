@@ -2,6 +2,9 @@
 target/
 **/*.rs.bk
 .env
+.env.*
+!.env.example
+letsencrypt/
 
 # Node.js
 node_modules/

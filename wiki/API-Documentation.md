@@ -8,13 +8,13 @@ The Pingora Proxy Manager provides a RESTful API on port 81. All requests (excep
 ## Authentication
 
 ### `POST /login`
-Authenticates a user and returns a JWT.
+Authenticates a user and returns a JWT valid for up to 24 hours. Changing the password or role invalidates that user's existing tokens. Deleting the account also invalidates them. Sign in again after upgrading from an unversioned session.
 
 **Request Body:**
 ```json
 {
   "username": "admin",
-  "password": "changeme"
+  "password": "<your account password>"
 }
 ```
 

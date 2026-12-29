@@ -18,11 +18,7 @@ Follow these instructions to set up a local development environment.
    ```bash
    cd backend
    ```
-2. Create a `.env` file (optional, defaults are used):
-   ```env
-   JWT_SECRET=dev_secret
-   RUST_LOG=debug
-   ```
+2. Set `JWT_SECRET` and, on first startup, `PPM_INITIAL_ADMIN_PASSWORD` following the [deployment guide](Deployment.md#authentication). Place local `.env` files in the repository root.
 3. Run the backend:
    ```bash
    cargo run

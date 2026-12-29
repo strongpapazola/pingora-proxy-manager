@@ -1,7 +1,6 @@
 use super::DbPool;
-use serde::Serialize;
 
-#[derive(sqlx::FromRow, Debug, Clone, Serialize)]
+#[derive(sqlx::FromRow)]
 pub struct UserRow {
     pub id: i64,
     pub username: String,
@@ -9,21 +8,7 @@ pub struct UserRow {
     pub role: String,
     pub created_at: i64,
     pub last_login: Option<i64>,
-}
-
-/// Retrieves the ID and password hash of a user by username.
-///
-/// # Arguments
-/// * `pool` - Database connection pool
-/// * `username` - Username to search for
-///
-/// # Returns
-/// * `Result<Option<(i64, String)>, sqlx::Error>` - A tuple of (id, password_hash) if found, or a database error
-pub async fn get_user(pool: &DbPool, username: &str) -> Result<Option<(i64, String)>, sqlx::Error> {
-    sqlx::query_as::<_, (i64, String)>("SELECT id, password_hash FROM users WHERE username = ?")
-        .bind(username)
-        .fetch_optional(pool)
-        .await
+    pub session_version: i64,
 }
 
 /// Retrieves full user information by username.
@@ -35,7 +20,7 @@ pub async fn get_user(pool: &DbPool, username: &str) -> Result<Option<(i64, Stri
 /// # Returns
 /// * `Result<Option<UserRow>, sqlx::Error>` - The user record if found, or a database error
 pub async fn get_user_full(pool: &DbPool, username: &str) -> Result<Option<UserRow>, sqlx::Error> {
-    sqlx::query_as::<_, UserRow>("SELECT id, username, password_hash, role, created_at, last_login FROM users WHERE username = ?")
+    sqlx::query_as::<_, UserRow>("SELECT id, username, password_hash, role, created_at, last_login, session_version FROM users WHERE username = ?")
         .bind(username)
         .fetch_optional(pool)
         .await
@@ -50,34 +35,10 @@ pub async fn get_user_full(pool: &DbPool, username: &str) -> Result<Option<UserR
 /// * `Result<Vec<UserRow>, sqlx::Error>` - A list of all users or a database error
 pub async fn get_all_users(pool: &DbPool) -> Result<Vec<UserRow>, sqlx::Error> {
     sqlx::query_as::<_, UserRow>(
-        "SELECT id, username, password_hash, role, created_at, last_login FROM users ORDER BY id",
+        "SELECT id, username, password_hash, role, created_at, last_login, session_version FROM users ORDER BY id",
     )
     .fetch_all(pool)
     .await
-}
-
-/// Creates a new user with the default 'admin' role, ignoring if it already exists.
-///
-/// # Arguments
-/// * `pool` - Database connection pool
-/// * `username` - New username
-/// * `password_hash` - Hashed password
-///
-/// # Returns
-/// * `Result<(), sqlx::Error>` - Success or a database error
-pub async fn create_user(
-    pool: &DbPool,
-    username: &str,
-    password_hash: &str,
-) -> Result<(), sqlx::Error> {
-    sqlx::query(
-        "INSERT OR IGNORE INTO users (username, password_hash, role) VALUES (?, ?, 'admin')",
-    )
-    .bind(username)
-    .bind(password_hash)
-    .execute(pool)
-    .await?;
-    Ok(())
 }
 
 /// Creates a new user with a specified role.
@@ -106,44 +67,26 @@ pub async fn create_user_with_role(
     Ok(id)
 }
 
-/// Updates a user's password.
-///
-/// # Arguments
-/// * `pool` - Database connection pool
-/// * `user_id` - ID of the user
-/// * `password_hash` - New hashed password
-///
-/// # Returns
-/// * `Result<(), sqlx::Error>` - Success or a database error
-pub async fn update_user_password(
+/// Update both fields atomically. Self-service changes require the session that
+/// checked the current password to still be current when the write commits.
+pub async fn update_user_access(
     pool: &DbPool,
     user_id: i64,
-    password_hash: &str,
-) -> Result<(), sqlx::Error> {
-    sqlx::query("UPDATE users SET password_hash = ? WHERE id = ?")
-        .bind(password_hash)
-        .bind(user_id)
-        .execute(pool)
-        .await?;
-    Ok(())
-}
-
-/// Updates a user's role.
-///
-/// # Arguments
-/// * `pool` - Database connection pool
-/// * `user_id` - ID of the user
-/// * `role` - New role
-///
-/// # Returns
-/// * `Result<(), sqlx::Error>` - Success or a database error
-pub async fn update_user_role(pool: &DbPool, user_id: i64, role: &str) -> Result<(), sqlx::Error> {
-    sqlx::query("UPDATE users SET role = ? WHERE id = ?")
-        .bind(role)
-        .bind(user_id)
-        .execute(pool)
-        .await?;
-    Ok(())
+    role: Option<&str>,
+    password_hash: Option<&str>,
+    expected_version: Option<i64>,
+) -> Result<bool, sqlx::Error> {
+    let update = sqlx::query(
+        "UPDATE users SET role = COALESCE(?1, role), password_hash = COALESCE(?2, password_hash)
+         WHERE id = ?3 AND (?4 IS NULL OR session_version = ?4)",
+    )
+    .bind(role)
+    .bind(password_hash)
+    .bind(user_id)
+    .bind(expected_version)
+    .execute(pool)
+    .await?;
+    Ok(update.rows_affected() == 1)
 }
 
 /// Deletes a user by their ID.

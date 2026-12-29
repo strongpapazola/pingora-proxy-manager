@@ -15,7 +15,7 @@ Using Docker is the recommended way to deploy.
 ```yaml
 services:
   pingora-proxy:
-    image: dduldduck/pingora-proxy-manager:latest
+    build: .
     container_name: pingora-proxy
     restart: always
     network_mode: host # Recommended for L4 streams and performance
@@ -24,9 +24,28 @@ services:
       - ./letsencrypt:/etc/letsencrypt
       - ./logs:/app/logs
     environment:
-      - JWT_SECRET=change_me_to_something_long_and_random
+      - JWT_SECRET=${JWT_SECRET:?Set JWT_SECRET}
+      - PPM_INITIAL_ADMIN_PASSWORD=${PPM_INITIAL_ADMIN_PASSWORD:-}
       - RUST_LOG=warn # Reduce log noise in production
 ```
+
+## Authentication
+
+Provide a unique random `JWT_SECRET` of at least 32 bytes at runtime. Generate one
+with `openssl rand -hex 32` and store it in a secret manager or a private `.env`
+file in the repository root. Keep the same value across restarts. A missing, short
+or legacy example key stops startup. Rotating the key requires everyone to sign in again.
+
+On a new database, set `PPM_INITIAL_ADMIN_PASSWORD` to a separate password from a
+password manager. All new dashboard passwords require at least 12 characters
+excluding surrounding whitespace and at most 72 UTF-8 bytes. After the first successful
+login, remove this variable and recreate the container. Never commit runtime secrets.
+
+Before upgrading, back up SQLite. If the original admin still uses the legacy default
+password, change it before upgrading or provide `PPM_INITIAL_ADMIN_PASSWORD` to
+replace it at startup. Otherwise startup stops. A customized password is never
+overwritten and deleting the bootstrap account does not cause it to be recreated.
+The migration adds a per-user session version. Old tokens require a new login.
 
 ## Persistence
 It is crucial to mount the `/app/data` volume. This directory contains:

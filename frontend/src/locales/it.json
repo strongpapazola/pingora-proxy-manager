@@ -292,6 +292,7 @@
     "delete": "Elimina",
     "deleteConfirm": "Eliminare l'utente {{username}}?",
     "password": "Password",
+    "passwordRule": "Usa almeno 12 caratteri e al massimo 72 byte in UTF-8.",
     "newPassword": "Nuova password",
     "leaveBlank": "Lascia vuoto per mantenere la password attuale",
     "save": "Salva",

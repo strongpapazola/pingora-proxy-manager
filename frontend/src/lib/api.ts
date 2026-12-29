@@ -15,6 +15,11 @@ export const api = {
   
   removeToken: () => localStorage.removeItem("token"),
 
+  expireSession: () => {
+    api.removeToken();
+    window.location.replace("/");
+  },
+
   request: async (endpoint: string, options: RequestInit = {}) => {
     const token = api.getToken();
     const headers = {
@@ -26,8 +31,8 @@ export const api = {
     const res = await fetch(`${API_BASE}${endpoint}`, { ...options, headers });
 
     if (res.status === 401) {
-      api.removeToken();
-      window.location.href = "/"; // Force reload/redirect on 401
+      // Ignore a late failure from a session that already signed out.
+      if (token && token === api.getToken()) api.expireSession();
       throw new ApiError(401, "Unauthorized");
     }
 

@@ -63,7 +63,12 @@ export function useUpdateUser() {
         method: "PUT",
         body: JSON.stringify(data),
       }),
-    onSuccess: () => {
+    onSuccess: (_, { id, data }) => {
+      if (data.password && queryClient.getQueryData<User>(["currentUser"])?.id === id) {
+        queryClient.clear();
+        api.expireSession();
+        return;
+      }
       queryClient.invalidateQueries({ queryKey: ["users"] });
     },
   });
@@ -84,11 +89,16 @@ export function useDeleteUser() {
 }
 
 export function useChangeOwnPassword() {
+  const queryClient = useQueryClient();
   return useMutation({
     mutationFn: (data: ChangePasswordData) =>
       api.request("/users/me/password", {
         method: "PUT",
         body: JSON.stringify(data),
       }),
+    onSuccess: () => {
+      queryClient.clear();
+      api.expireSession();
+    },
   });
 }

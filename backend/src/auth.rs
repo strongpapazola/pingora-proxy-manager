@@ -1,3 +1,4 @@
+use crate::{api::ApiState, db::UserRow};
 use axum::{
     extract::FromRequestParts,
     http::{request::Parts, StatusCode},
@@ -8,25 +9,60 @@ use axum_extra::{
     headers::{authorization::Bearer, Authorization},
     TypedHeader,
 };
-use jsonwebtoken::{decode, encode, DecodingKey, EncodingKey, Header, Validation};
+use jsonwebtoken::{decode, encode, Algorithm, DecodingKey, EncodingKey, Header, Validation};
 use serde::{Deserialize, Serialize};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use std::env;
+pub struct JwtKeys {
+    signing: EncodingKey,
+    verification: DecodingKey,
+}
 
-// 환경 변수에서 JWT Secret 가져오기
-fn get_jwt_secret() -> Vec<u8> {
-    env::var("JWT_SECRET")
-        .unwrap_or_else(|_| "super_secret_key_change_me_in_production".to_string())
-        .into_bytes()
+impl JwtKeys {
+    pub fn from_env() -> Result<Self, &'static str> {
+        let secret = std::env::var("JWT_SECRET").map_err(|_| "JWT_SECRET is required")?;
+        Self::new(&secret)
+    }
+
+    pub fn new(secret: &str) -> Result<Self, &'static str> {
+        if secret.trim().len() < 32
+            || matches!(
+                secret.trim(),
+                "super_secret_key_change_me_in_production"
+                    | "change_me_to_something_long_and_random"
+            )
+        {
+            return Err("JWT_SECRET must be a unique random secret of at least 32 bytes");
+        }
+        Ok(Self {
+            signing: EncodingKey::from_secret(secret.as_bytes()),
+            verification: DecodingKey::from_secret(secret.as_bytes()),
+        })
+    }
+
+    pub fn issue(&self, user: &UserRow) -> Result<String, AuthError> {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|_| AuthError::InternalServerError)?;
+        let claims = Claims {
+            sub: user.username.clone(),
+            exp: now.as_secs() + 24 * 60 * 60,
+            user_id: user.id,
+            role: user.role.clone(),
+            session_version: user.session_version,
+        };
+        encode(&Header::new(Algorithm::HS256), &claims, &self.signing)
+            .map_err(|_| AuthError::InternalServerError)
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct Claims {
-    pub sub: String,  // username
-    pub exp: usize,   // 만료 시간
+    pub sub: String, // username
+    pub exp: u64,
     pub user_id: i64, // 사용자 ID
     pub role: String, // 역할 (admin, operator, viewer)
+    pub session_version: i64,
 }
 
 // 역할 정의
@@ -45,14 +81,6 @@ impl Role {
             _ => Role::Viewer,
         }
     }
-
-    pub fn to_str(&self) -> &'static str {
-        match self {
-            Role::Admin => "admin",
-            Role::Operator => "operator",
-            Role::Viewer => "viewer",
-        }
-    }
 }
 
 impl Claims {
@@ -67,17 +95,10 @@ impl Claims {
     pub fn can_manage_hosts(&self) -> bool {
         self.role() >= Role::Operator
     }
-
-    pub fn can_manage_users(&self) -> bool {
-        self.role() == Role::Admin
-    }
 }
 
 #[derive(Debug)]
 pub enum AuthError {
-    WrongCredentials,
-    MissingCredentials,
-    TokenCreation,
     InvalidToken,
     InternalServerError,
 }
@@ -85,9 +106,6 @@ pub enum AuthError {
 impl IntoResponse for AuthError {
     fn into_response(self) -> Response {
         let (status, error_message) = match self {
-            AuthError::WrongCredentials => (StatusCode::UNAUTHORIZED, "Wrong credentials"),
-            AuthError::MissingCredentials => (StatusCode::BAD_REQUEST, "Missing credentials"),
-            AuthError::TokenCreation => (StatusCode::INTERNAL_SERVER_ERROR, "Token creation error"),
             AuthError::InvalidToken => (StatusCode::UNAUTHORIZED, "Invalid token"),
             AuthError::InternalServerError => {
                 (StatusCode::INTERNAL_SERVER_ERROR, "Internal server error")
@@ -110,55 +128,72 @@ pub fn verify_password(password: &str, hash: &str) -> bool {
     bcrypt::verify(password, hash).unwrap_or(false)
 }
 
-// JWT 발급
-pub fn create_jwt(username: &str, user_id: i64, role: &str) -> Result<String, AuthError> {
-    let expiration = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_secs() as usize
-        + 60 * 60 * 24; // 24시간 유효
-
-    let claims = Claims {
-        sub: username.to_owned(),
-        exp: expiration,
-        user_id,
-        role: role.to_owned(),
-    };
-
-    encode(
-        &Header::default(),
-        &claims,
-        &EncodingKey::from_secret(&get_jwt_secret()),
-    )
-    .map_err(|_| AuthError::TokenCreation)
+pub fn validate_new_password(password: &str) -> Result<(), &'static str> {
+    if password.len() > 72 || password.trim().chars().count() < 12 {
+        return Err("Use at least 12 characters and at most 72 UTF-8 bytes");
+    }
+    Ok(())
 }
 
-// 이전 버전 호환용 (기본 admin 권한)
-pub fn create_jwt_simple(username: &str) -> Result<String, AuthError> {
-    create_jwt(username, 0, "admin")
-}
-
-// JWT 검증 (Axum Extractor)
-impl<S> FromRequestParts<S> for Claims
-where
-    S: Send + Sync,
-{
+impl FromRequestParts<ApiState> for Claims {
     type Rejection = AuthError;
 
-    async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Self::Rejection> {
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &ApiState,
+    ) -> Result<Self, Self::Rejection> {
         // Bearer 토큰 추출
         let TypedHeader(Authorization(bearer)) = parts
             .extract::<TypedHeader<Authorization<Bearer>>>()
             .await
             .map_err(|_| AuthError::InvalidToken)?;
 
-        let token_data = decode::<Claims>(
-            bearer.token(),
-            &DecodingKey::from_secret(&get_jwt_secret()),
-            &Validation::default(),
-        )
-        .map_err(|_| AuthError::InvalidToken)?;
+        let mut validation = Validation::new(Algorithm::HS256);
+        validation.leeway = 0;
+        let claims = decode::<Claims>(bearer.token(), &state.jwt.verification, &validation)
+            .map_err(|_| AuthError::InvalidToken)?
+            .claims;
 
-        Ok(token_data.claims)
+        let valid: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM users WHERE id = ? AND username = ? AND role = ? AND session_version = ?)",
+        )
+        .bind(claims.user_id)
+        .bind(&claims.sub)
+        .bind(&claims.role)
+        .bind(claims.session_version)
+        .fetch_one(&state.db_pool)
+        .await
+        .map_err(|_| AuthError::InternalServerError)?;
+        valid.then_some(claims).ok_or(AuthError::InvalidToken)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn refuses_weak_and_previously_documented_signing_keys() {
+        for secret in [
+            "",
+            "   ",
+            "dev_secret_key",
+            "changeme_in_production_please",
+            "super_secret_key_change_me_in_production",
+            "change_me_to_something_long_and_random",
+        ] {
+            assert!(JwtKeys::new(secret).is_err());
+        }
+    }
+
+    #[test]
+    fn unversioned_sessions_are_invalid_and_new_passwords_fit_bcrypt() {
+        assert!(serde_json::from_value::<Claims>(serde_json::json!({
+            "sub":"operator", "exp": 9999999999u64, "user_id": 1, "role":"operator"
+        }))
+        .is_err());
+        assert!(validate_new_password("short").is_err());
+        assert!(validate_new_password(&"a".repeat(72)).is_ok());
+        assert!(validate_new_password(&"a".repeat(73)).is_err());
     }
 }

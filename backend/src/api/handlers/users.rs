@@ -55,8 +55,7 @@ pub async fn create_user_handler(
         return Err(AppError::BadRequest("Invalid role".to_string()));
     }
 
-    let hash = auth::hash_password(&payload.password)
-        .map_err(|e| AppError::Config(format!("Password hashing failed: {}", e)))?;
+    let hash = new_password_hash(&payload.password)?;
 
     let user_id =
         db::create_user_with_role(&state.db_pool, &payload.username, &hash, &role).await?;
@@ -104,13 +103,23 @@ pub async fn update_user_handler(
         if role != "admin" && role != "operator" && role != "viewer" {
             return Err(AppError::BadRequest("Invalid role".to_string()));
         }
-        db::update_user_role(&state.db_pool, user_id, role).await?;
     }
 
-    if let Some(ref password) = payload.password {
-        let hash = auth::hash_password(password)
-            .map_err(|e| AppError::Config(format!("Password hashing failed: {}", e)))?;
-        db::update_user_password(&state.db_pool, user_id, &hash).await?;
+    let hash = payload
+        .password
+        .as_deref()
+        .map(new_password_hash)
+        .transpose()?;
+    if !db::update_user_access(
+        &state.db_pool,
+        user_id,
+        payload.role.as_deref(),
+        hash.as_deref(),
+        None,
+    )
+    .await?
+    {
+        return Err(AppError::NotFound("User not found".into()));
     }
 
     // 감사 로그
@@ -201,10 +210,18 @@ pub async fn change_own_password(
         return Err(AppError::Auth("Invalid current password".to_string()));
     }
 
-    let new_hash = auth::hash_password(&payload.new_password)
-        .map_err(|e| AppError::Config(format!("Password hashing failed: {}", e)))?;
-
-    db::update_user_password(&state.db_pool, claims.user_id, &new_hash).await?;
+    let new_hash = new_password_hash(&payload.new_password)?;
+    if !db::update_user_access(
+        &state.db_pool,
+        claims.user_id,
+        None,
+        Some(&new_hash),
+        Some(claims.session_version),
+    )
+    .await?
+    {
+        return Err(AppError::Auth("Session expired".into()));
+    }
 
     // 감사 로그
     let _ = db::insert_audit_log(
@@ -220,4 +237,9 @@ pub async fn change_own_password(
     .await;
 
     Ok(StatusCode::OK)
+}
+
+fn new_password_hash(password: &str) -> Result<String, AppError> {
+    auth::validate_new_password(password).map_err(|why| AppError::BadRequest(why.into()))?;
+    auth::hash_password(password).map_err(|_| AppError::Config("Password hashing failed".into()))
 }
