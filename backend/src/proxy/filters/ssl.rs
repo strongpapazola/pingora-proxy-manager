@@ -1,17 +1,33 @@
 use super::trusted_proxy;
 use super::{FilterResult, ProxyCtx, ProxyFilter};
-use crate::constants;
+use crate::state::HostConfig;
 use async_trait::async_trait;
 use pingora::http::ResponseHeader;
 use pingora::prelude::*;
 
 pub struct SslFilter;
 
-fn configured_tls_port() -> Option<u16> {
-    constants::network::TLS_PORT_STR
-        .rsplit(':')
-        .next()
-        .and_then(|p| p.parse::<u16>().ok())
+fn is_https(session: &Session) -> bool {
+    session
+        .digest()
+        .is_some_and(|digest| digest.ssl_digest.is_some())
+        || trusted_proxy::forwarded_proto_is_https(session)
+}
+
+pub(crate) fn apply_hsts(
+    session: &Session,
+    header: &mut ResponseHeader,
+    host: &HostConfig,
+) -> Result<()> {
+    if host.hsts_enabled && is_https(session) {
+        let value = if host.hsts_subdomains {
+            "max-age=31536000; includeSubDomains"
+        } else {
+            "max-age=31536000"
+        };
+        header.insert_header("strict-transport-security", value)?;
+    }
+    Ok(())
 }
 
 #[async_trait]
@@ -22,23 +38,7 @@ impl ProxyFilter for SslFilter {
         ctx: &mut ProxyCtx,
     ) -> Result<FilterResult> {
         if let Some(host_config) = &ctx.host_config {
-            let forwarded_proto_is_https = trusted_proxy::forwarded_proto_is_https(session);
-
-            let is_tls = if forwarded_proto_is_https {
-                true
-            } else {
-                let tls_port = configured_tls_port();
-                session
-                    .server_addr()
-                    .map(|a| {
-                        a.as_inet()
-                            .map(|s| tls_port.map(|p| s.port() == p).unwrap_or(false))
-                            .unwrap_or(false)
-                    })
-                    .unwrap_or(false)
-            };
-
-            if host_config.ssl_forced && !is_tls {
+            if host_config.ssl_forced && !is_https(session) {
                 let path = session.req_header().uri.path();
                 let query = session
                     .req_header()

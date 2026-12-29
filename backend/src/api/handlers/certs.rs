@@ -6,11 +6,12 @@ use crate::api::{
 use crate::auth::Claims;
 use crate::db;
 use crate::error::AppError;
-use crate::tls_manager::certificate_domain;
+use crate::tls_manager::{automatic_certificates, certificate_domain};
 use axum::{
     extract::{Json, Multipart, Path as AxumPath, State},
     http::StatusCode,
 };
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::Path;
 
@@ -63,16 +64,198 @@ pub async fn list_certs(
     _: Claims,
     State(state): State<ApiState>,
 ) -> Result<Json<Vec<CertRes>>, AppError> {
+    let _changes = state.app_state.cert_changes.lock().await;
     let rows = db::get_all_certs(&state.db_pool).await?;
+    let mut usage = certificate_usage(&state, &rows).await?;
     Ok(Json(
         rows.into_iter()
             .map(|r| CertRes {
                 id: r.id,
+                used_by: usage.remove(&r.domain).unwrap_or_default(),
                 domain: r.domain,
                 expires_at: r.expires_at,
             })
             .collect(),
     ))
+}
+
+async fn certificate_usage(
+    state: &ApiState,
+    certs: &[db::CertRow],
+) -> Result<HashMap<String, Vec<String>>, AppError> {
+    let managed: HashSet<_> = certs.iter().map(|cert| cert.domain.as_str()).collect();
+    let config = state.app_state.config.load_full();
+    let cache = state.app_state.cert_cache.read().await;
+    let cert_dir = &state.app_state.cert_dir;
+    let mut available = HashMap::new();
+    let mut usage = HashMap::<String, Vec<String>>::new();
+    let mut names: HashSet<_> = config
+        .host_routes
+        .keys()
+        .filter(|name| !name.starts_with("*."))
+        .cloned()
+        .collect();
+
+    for (primary, host) in &config.hosts {
+        if let Some(selected) = &host.certificate_domain {
+            usage
+                .entry(selected.clone())
+                .or_default()
+                .push(primary.clone());
+        }
+    }
+
+    if config.host_routes.keys().any(|name| name.starts_with("*.")) {
+        for cert in certs {
+            if let Some(suffix) = cert.domain.strip_prefix("*.") {
+                if let Some((primary, _)) = config.wildcard_route(suffix) {
+                    usage
+                        .entry(cert.domain.clone())
+                        .or_default()
+                        .push(primary.to_owned());
+                }
+            } else {
+                names.insert(cert.domain.clone());
+            }
+        }
+    }
+
+    for name in names {
+        let Some((primary, _)) = config.route(&name) else {
+            continue;
+        };
+        let candidates = config
+            .selected_certificate(&name)
+            .map(str::to_owned)
+            .into_iter()
+            .chain(automatic_certificates(&name));
+        for candidate in candidates {
+            let Some(candidate) = certificate_domain(&candidate) else {
+                continue;
+            };
+            let present = match available.get(&candidate) {
+                Some(&present) => present,
+                None => {
+                    let present = cache.contains_key(&candidate)
+                        || (tokio::fs::try_exists(cert_dir.join(format!("{candidate}.crt")))
+                            .await?
+                            && tokio::fs::try_exists(cert_dir.join(format!("{candidate}.key")))
+                                .await?);
+                    available.insert(candidate.clone(), present);
+                    present
+                }
+            };
+            if present {
+                if managed.contains(candidate.as_str()) {
+                    usage.entry(candidate).or_default().push(primary.to_owned());
+                }
+                break;
+            }
+        }
+    }
+
+    for domains in usage.values_mut() {
+        domains.sort_unstable();
+        domains.dedup();
+    }
+    Ok(usage)
+}
+
+pub async fn delete_cert_handler(
+    claims: Claims,
+    State(state): State<ApiState>,
+    AxumPath(id): AxumPath<i64>,
+) -> Result<StatusCode, AppError> {
+    if !claims.can_manage_hosts() {
+        return Err(AppError::Forbidden("Insufficient permissions".to_string()));
+    }
+
+    // Let file and database changes finish if the request disconnects.
+    tokio::spawn(delete_managed_certificate(state, claims, id))
+        .await
+        .map_err(std::io::Error::other)?
+}
+
+async fn delete_managed_certificate(
+    state: ApiState,
+    claims: Claims,
+    id: i64,
+) -> Result<StatusCode, AppError> {
+    let _changes = state.app_state.cert_changes.lock().await;
+    let rows = db::get_all_certs(&state.db_pool).await?;
+    let cert = rows
+        .iter()
+        .find(|cert| cert.id == id)
+        .ok_or_else(|| AppError::NotFound(format!("Certificate {id} not found")))?;
+    let domain = certificate_domain(&cert.domain)
+        .filter(|name| name == &cert.domain && name != "default")
+        .ok_or_else(|| AppError::BadRequest("Invalid managed certificate name".to_string()))?;
+    if let Some(hosts) = certificate_usage(&state, &rows).await?.get(&domain) {
+        return Err(AppError::Conflict(format!(
+            "Certificate is used by {}",
+            hosts.join(", ")
+        )));
+    }
+
+    let mut cache = state.app_state.cert_cache.write().await;
+    let mut transaction = state.db_pool.begin().await?;
+    db::delete_cert(&mut transaction, id).await?;
+    let cert_dir = &state.app_state.cert_dir;
+    let backup = if cert_dir.try_exists()? {
+        Some(tempfile::tempdir_in(cert_dir)?)
+    } else {
+        None
+    };
+    let mut moved = Vec::new();
+    let result = async {
+        if let Some(backup) = &backup {
+            for ext in ["crt", "key"] {
+                let filename = format!("{domain}.{ext}");
+                let source = cert_dir.join(&filename);
+                let saved = backup.path().join(filename);
+                match fs::rename(&source, &saved) {
+                    Ok(()) => moved.push((source, saved)),
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => return Err(AppError::from(error)),
+                }
+            }
+        }
+        transaction.commit().await?;
+        Ok(())
+    }
+    .await;
+
+    if let Err(error) = result {
+        let mut restore_failed = false;
+        for (source, saved) in moved {
+            if let Err(error) = fs::rename(&saved, &source) {
+                restore_failed = true;
+                tracing::error!(%error, ?saved, "Could not restore certificate file");
+            }
+        }
+        if restore_failed {
+            if let Some(backup) = backup {
+                let path = backup.keep();
+                tracing::error!(?path, "Retained certificate rollback files");
+            }
+        }
+        return Err(error);
+    }
+
+    cache.remove(&domain);
+    drop(cache);
+    let _ = db::insert_audit_log(
+        &state.db_pool,
+        &claims.sub,
+        Some(claims.user_id),
+        "delete",
+        "certificate",
+        Some(&domain),
+        None,
+        None,
+    )
+    .await;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 pub async fn upload_cert(

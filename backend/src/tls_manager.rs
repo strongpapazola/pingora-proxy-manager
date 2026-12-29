@@ -1,14 +1,13 @@
 use crate::constants;
+use crate::state::AppState;
 use async_trait::async_trait;
 use openssl::asn1::Asn1Time;
 use openssl::hash::MessageDigest;
 use openssl::pkey::PKey;
 use openssl::rsa::Rsa;
 use openssl::x509::X509;
-use parking_lot::RwLock;
 use pingora::listeners::TlsAccept;
 use pingora::tls::ssl::{NameType, SslRef};
-use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
 use std::sync::Arc;
@@ -17,16 +16,13 @@ use tokio::fs as tokio_fs;
 /// 도메인별 인증서를 동적으로 로드하는 TLS 관리자
 /// SNI(Server Name Indication)를 기반으로 적절한 인증서를 선택합니다.
 pub struct DynamicCertManager {
-    /// 인증서 캐시: 도메인 -> (인증서 PEM, 키 PEM)
-    cert_cache: Arc<RwLock<HashMap<String, CertKeyPair>>>,
-    /// 인증서 디렉토리 경로
-    cert_dir: String,
+    state: Arc<AppState>,
     /// 디폴트 인증서 (SNI가 없거나 인증서가 없는 경우)
     default_cert: CertKeyPair,
 }
 
 #[derive(Clone)]
-struct CertKeyPair {
+pub(crate) struct CertKeyPair {
     cert_pem: Vec<u8>,
     key_pem: Vec<u8>,
 }
@@ -66,6 +62,22 @@ pub(crate) fn certificate_domain(name: &str) -> Option<String> {
         return None;
     }
     Some(name.to_ascii_lowercase())
+}
+
+pub(crate) fn certificate_covers_domain(certificate: &str, host: &str) -> bool {
+    certificate_domain(host).is_some_and(|host| {
+        host == certificate || wildcard_certificate(&host).as_deref() == Some(certificate)
+    })
+}
+
+pub(crate) fn wildcard_certificate(domain: &str) -> Option<String> {
+    domain
+        .split_once('.')
+        .map(|(_, parent)| format!("*.{parent}"))
+}
+
+pub(crate) fn automatic_certificates(domain: &str) -> impl Iterator<Item = String> {
+    std::iter::once(domain.to_owned()).chain(wildcard_certificate(domain))
 }
 
 /// 디폴트 인증서가 존재하는지 확인하고, 없으면 새로 생성합니다.
@@ -124,11 +136,10 @@ impl DynamicCertManager {
     /// 새로운 DynamicCertManager를 생성합니다.
     ///
     /// # Arguments
-    /// * `cert_dir` - 인증서가 저장된 디렉토리 경로 (예: "data/certs")
     /// * `default_cert_path` - 디폴트 인증서 경로
     /// * `default_key_path` - 디폴트 키 경로
     pub fn new(
-        cert_dir: &str,
+        state: Arc<AppState>,
         default_cert_path: &str,
         default_key_path: &str,
     ) -> Result<Self, Box<dyn std::error::Error>> {
@@ -141,8 +152,7 @@ impl DynamicCertManager {
         };
 
         Ok(Self {
-            cert_cache: Arc::new(RwLock::new(HashMap::new())),
-            cert_dir: cert_dir.to_string(),
+            state,
             default_cert,
         })
     }
@@ -150,13 +160,13 @@ impl DynamicCertManager {
     /// 인증서 캐시를 초기화합니다.
     /// 디렉토리에서 모든 .crt/.key 파일을 로드합니다.
     pub fn preload_certs(&self) -> Result<usize, Box<dyn std::error::Error>> {
-        let cert_path = Path::new(&self.cert_dir);
+        let cert_path = &self.state.cert_dir;
         if !cert_path.exists() {
             return Ok(0);
         }
 
         let mut count = 0;
-        let mut cache = self.cert_cache.write();
+        let mut cache = self.state.cert_cache.blocking_write();
 
         for entry in fs::read_dir(cert_path)? {
             let entry = entry?;
@@ -202,100 +212,48 @@ impl DynamicCertManager {
 
     /// 특정 도메인의 인증서를 캐시에서 가져오거나 파일에서 로드합니다.
     async fn get_cert_for_domain(&self, domain: &str) -> CertKeyPair {
-        // 1. 캐시에서 먼저 검색
-        {
-            let cache = self.cert_cache.read();
-            if let Some(pair) = cache.get(domain) {
-                return pair.clone();
+        let selected = self
+            .state
+            .config
+            .load()
+            .selected_certificate(domain)
+            .map(str::to_owned);
+        if let Some(selected) = selected {
+            if let Some(pair) = self.load_cert(&selected).await {
+                return pair;
             }
+            tracing::warn!(domain, selected, "Selected certificate could not be loaded");
         }
 
-        // 2. 파일에서 로드 시도
-        let cert_path = Path::new(&self.cert_dir).join(format!("{}.crt", domain));
-        let key_path = Path::new(&self.cert_dir).join(format!("{}.key", domain));
-
-        if tokio_fs::try_exists(&cert_path).await.unwrap_or(false)
-            && tokio_fs::try_exists(&key_path).await.unwrap_or(false)
-        {
-            if let (Ok(cert_pem), Ok(key_pem)) = (
-                tokio_fs::read(&cert_path).await,
-                tokio_fs::read(&key_path).await,
-            ) {
-                let pair = CertKeyPair {
-                    cert_pem: cert_pem.clone(),
-                    key_pem: key_pem.clone(),
-                };
-
-                // 캐시에 저장
-                {
-                    let mut cache = self.cert_cache.write();
-                    cache.insert(domain.to_string(), CertKeyPair { cert_pem, key_pem });
-                }
-
-                tracing::info!("🔐 Dynamically loaded certificate for: {}", domain);
+        for candidate in automatic_certificates(domain) {
+            if let Some(pair) = self.load_cert(&candidate).await {
                 return pair;
             }
         }
-
-        // 3. 와일드카드 인증서 검색 (예: *.example.com)
-        if let Some(parent_domain) = domain.split_once('.').map(|(_, parent)| parent) {
-            let wildcard = format!("*.{}", parent_domain);
-
-            {
-                let cache = self.cert_cache.read();
-                if let Some(pair) = cache.get(&wildcard) {
-                    return pair.clone();
-                }
-            }
-
-            let cert_path = Path::new(&self.cert_dir).join(format!("{}.crt", wildcard));
-            let key_path = Path::new(&self.cert_dir).join(format!("{}.key", wildcard));
-
-            if tokio_fs::try_exists(&cert_path).await.unwrap_or(false)
-                && tokio_fs::try_exists(&key_path).await.unwrap_or(false)
-            {
-                if let (Ok(cert_pem), Ok(key_pem)) = (
-                    tokio_fs::read(&cert_path).await,
-                    tokio_fs::read(&key_path).await,
-                ) {
-                    let pair = CertKeyPair {
-                        cert_pem: cert_pem.clone(),
-                        key_pem: key_pem.clone(),
-                    };
-
-                    {
-                        let mut cache = self.cert_cache.write();
-                        cache.insert(wildcard.clone(), CertKeyPair { cert_pem, key_pem });
-                    }
-
-                    tracing::info!(
-                        "🔐 Loaded wildcard certificate for: {} -> {}",
-                        domain,
-                        wildcard
-                    );
-                    return pair;
-                }
-            }
-        }
-
-        // 4. 디폴트 인증서 반환
-        tracing::debug!("🔒 Using default certificate for: {}", domain);
         self.default_cert.clone()
     }
 
-    /// 특정 도메인의 인증서 캐시를 무효화합니다.
-    /// 인증서 갱신 후 호출해야 합니다.
-    pub fn invalidate_cert(&self, domain: &str) {
-        let mut cache = self.cert_cache.write();
-        cache.remove(domain);
-        tracing::info!("🔄 Certificate cache invalidated for: {}", domain);
-    }
+    async fn load_cert(&self, name: &str) -> Option<CertKeyPair> {
+        let name = certificate_domain(name)?;
+        if let Some(pair) = self.state.cert_cache.read().await.get(&name) {
+            return Some(pair.clone());
+        }
 
-    /// 모든 인증서 캐시를 초기화합니다.
-    pub fn clear_cache(&self) {
-        let mut cache = self.cert_cache.write();
-        cache.clear();
-        tracing::info!("🔄 All certificate cache cleared");
+        let mut cache = self.state.cert_cache.write().await;
+        if let Some(pair) = cache.get(&name) {
+            return Some(pair.clone());
+        }
+        let path = &self.state.cert_dir;
+        let pair = CertKeyPair {
+            cert_pem: tokio_fs::read(path.join(format!("{name}.crt")))
+                .await
+                .ok()?,
+            key_pem: tokio_fs::read(path.join(format!("{name}.key")))
+                .await
+                .ok()?,
+        };
+        cache.insert(name, pair.clone());
+        Some(pair)
     }
 }
 
@@ -445,5 +403,69 @@ mod tests {
         ] {
             assert!(certificate_domain(invalid).is_none());
         }
+    }
+
+    #[test]
+    fn wildcard_covers_one_label_only() {
+        assert!(certificate_covers_domain(
+            "*.example.test",
+            "App.Example.TEST."
+        ));
+        assert!(!certificate_covers_domain("*.example.test", "example.test"));
+        assert!(!certificate_covers_domain(
+            "*.example.test",
+            "deep.app.example.test"
+        ));
+        assert!(!certificate_covers_domain(
+            "*.example.test",
+            "app.other.test"
+        ));
+    }
+
+    #[tokio::test]
+    async fn explicitly_selected_wildcard_takes_precedence_over_exact_certificate() {
+        let domain = "proxy.example.test";
+        let wildcard = "*.example.test";
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path();
+        let write_cert = |name, serial| {
+            let (cert, key) = issue(name, serial, None, false);
+            let pem = cert.to_pem().unwrap();
+            fs::write(path.join(format!("{name}.crt")), &pem).unwrap();
+            fs::write(
+                path.join(format!("{name}.key")),
+                key.private_key_to_pem_pkcs8().unwrap(),
+            )
+            .unwrap();
+            pem
+        };
+        let exact_pem = write_cert(domain, 1);
+        let wildcard_pem = write_cert(wildcard, 2);
+        write_cert("default", 3);
+        let mut state = AppState::new();
+        state.cert_dir = path.to_path_buf();
+        let state = Arc::new(state);
+        let manager = DynamicCertManager::new(
+            state.clone(),
+            path.join("default.crt").to_str().unwrap(),
+            path.join("default.key").to_str().unwrap(),
+        )
+        .unwrap();
+
+        assert_eq!(
+            manager.get_cert_for_domain(domain).await.cert_pem,
+            exact_pem
+        );
+        let config = serde_json::from_value(serde_json::json!({
+            "hosts": {
+                "Proxy.Example.Test.": {"id": 1, "targets": [], "scheme": "http", "certificate_domain": wildcard}
+            }
+        }))
+        .unwrap();
+        state.update_config(config);
+        assert_eq!(
+            manager.get_cert_for_domain(domain).await.cert_pem,
+            wildcard_pem
+        );
     }
 }

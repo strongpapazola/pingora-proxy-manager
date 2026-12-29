@@ -5,6 +5,16 @@ export interface Cert {
   id: number;
   domain: string;
   expires_at: number;
+  used_by: string[];
+}
+
+export function certificateCoversHost(certificate: string, domain: string) {
+  const normalize = (name: string) => name.trim().replace(/\.$/, "").toLowerCase();
+  const host = normalize(domain);
+  const name = normalize(certificate);
+  const firstDot = host.indexOf(".");
+
+  return host === name || (firstDot > 0 && name === `*${host.slice(firstDot)}`);
 }
 
 export interface CreateCertReq {
@@ -38,10 +48,18 @@ export function useCertificates() {
     },
   });
 
+  const deleteMutation = useMutation({
+    mutationFn: (id: number) => api.request(`/certs/${id}`, { method: "DELETE" }),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["certs"] }),
+    onError: () => queryClient.invalidateQueries({ queryKey: ["certs"] }),
+  });
+
   return {
     certs: query.data || [],
     isLoading: query.isLoading,
     isError: query.isError,
     requestCert: createMutation.mutateAsync,
+    deleteCert: deleteMutation.mutateAsync,
+    isDeleting: deleteMutation.isPending,
   };
 }

@@ -132,6 +132,11 @@ impl ConfigLoader {
                     row.domain,
                     HostConfig {
                         id: row.id,
+                        enabled: row.enabled,
+                        aliases: row.aliases.0,
+                        hsts_enabled: row.hsts_enabled,
+                        hsts_subdomains: row.hsts_subdomains,
+                        certificate_domain: row.certificate_domain,
                         targets, // Use Vector
                         scheme: row.scheme,
                         locations: locs,
@@ -153,6 +158,7 @@ impl ConfigLoader {
                 hosts,
                 access_lists,
                 headers: headers_map,
+                ..ProxyConfig::default()
             })
         } else {
             Err("Failed to load initial configuration from DB".into())
@@ -252,6 +258,8 @@ mod tests {
             .hosts
             .get("legacy.local")
             .expect("legacy host should exist");
+        assert!(host.enabled);
+        assert_eq!(host.certificate_domain, None);
         assert_eq!(host.targets, vec!["127.0.0.1:8080"]);
         assert_eq!(host.connection_timeout_ms, None);
         assert_eq!(host.read_timeout_ms, None);
@@ -305,5 +313,24 @@ mod tests {
                 "locations table should contain {expected_column}"
             );
         }
+
+        assert!(db::set_host_enabled(&pool, "legacy.local", false)
+            .await
+            .unwrap());
+        let state = crate::state::AppState::new();
+        let disabled = ConfigLoader::load_from_db(&pool).await.unwrap();
+        assert_eq!(disabled.hosts["legacy.local"].locations.len(), 1);
+        state.update_config(disabled);
+        assert!(state.get_host_config("legacy.local").is_none());
+
+        let restarted = db::init_db(&db_url).await.unwrap();
+        assert!(!db::get_all_hosts(&restarted).await.unwrap()[0].enabled);
+        assert!(db::set_host_enabled(&restarted, "legacy.local", true)
+            .await
+            .unwrap());
+        state.update_config(ConfigLoader::load_from_db(&restarted).await.unwrap());
+        let enabled = state.get_host_config("legacy.local").unwrap();
+        assert_eq!(enabled.targets, vec!["127.0.0.1:8080"]);
+        assert_eq!(enabled.locations[0].path, "/api");
     }
 }

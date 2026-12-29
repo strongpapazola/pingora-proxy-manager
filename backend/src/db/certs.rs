@@ -79,6 +79,14 @@ pub async fn get_all_certs(pool: &DbPool) -> Result<Vec<CertRow>, sqlx::Error> {
         .await
 }
 
+pub async fn delete_cert(conn: &mut sqlx::SqliteConnection, id: i64) -> Result<(), sqlx::Error> {
+    sqlx::query("DELETE FROM certs WHERE id = ?")
+        .bind(id)
+        .execute(conn)
+        .await?;
+    Ok(())
+}
+
 /// Retrieves certificates that are expiring before the specified threshold.
 ///
 /// # Arguments
@@ -86,20 +94,15 @@ pub async fn get_all_certs(pool: &DbPool) -> Result<Vec<CertRow>, sqlx::Error> {
 /// * `threshold` - Expiration threshold timestamp (Unix epoch)
 ///
 /// # Returns
-/// * `Result<Vec<(String, Option<i64>)>, sqlx::Error>` - A list of expiring (domain, provider_id) tuples or a database error
+/// * `Result<Vec<CertRow>, sqlx::Error>` - Expiring certificates or a database error
 pub async fn get_expiring_certs(
     pool: &DbPool,
     threshold: i64,
-) -> Result<Vec<(String, Option<i64>)>, sqlx::Error> {
-    let rows = sqlx::query_as::<_, CertRow>("SELECT * FROM certs WHERE expires_at < ?")
+) -> Result<Vec<CertRow>, sqlx::Error> {
+    sqlx::query_as::<_, CertRow>("SELECT * FROM certs WHERE expires_at < ?")
         .bind(threshold)
         .fetch_all(pool)
-        .await?;
-
-    Ok(rows
-        .into_iter()
-        .map(|r| (r.domain, r.provider_id))
-        .collect())
+        .await
 }
 
 /// Creates a new DNS provider for wildcard certificate renewal.

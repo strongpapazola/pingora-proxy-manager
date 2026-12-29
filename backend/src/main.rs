@@ -135,18 +135,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
                 match db::get_expiring_certs(&pool_for_acme, renewal_threshold).await {
                     Ok(certs) => {
-                        for (domain, provider_id) in certs {
+                        for cert in certs {
                             tracing::info!(
                                 "♻️ Renewing certificate for {} (Provider: {:?})",
-                                domain,
-                                provider_id
+                                cert.domain,
+                                cert.provider_id
                             );
-                            if let Err(e) =
-                                acme_manager.request_certificate(&domain, provider_id).await
-                            {
+                            if let Err(e) = acme_manager.renew_certificate(&cert).await {
                                 tracing::error!(
                                     "❌ Failed to renew certificate for {}: {}",
-                                    domain,
+                                    cert.domain,
                                     e
                                 );
                             }
@@ -211,7 +209,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // SNI 기반 동적 인증서 선택 설정
     let cert_manager = match tls_manager::DynamicCertManager::new(
-        "data/certs",
+        state.clone(),
         "data/certs/default.crt",
         "data/certs/default.key",
     ) {

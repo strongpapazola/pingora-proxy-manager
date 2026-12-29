@@ -3,6 +3,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Textarea } from "@/components/ui/textarea";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Badge } from "@/components/ui/badge";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -14,11 +15,16 @@ import { useAddHost, useAddLocation, useDeleteLocation, useAddHostHeader, useDel
 import { useAccessLists } from "@/hooks/useAccessLists";
 import { useTranslation } from "react-i18next";
 import { cn } from "@/lib/utils";
+import { HostCertificateSelect } from "./HostCertificateSelect";
+import { HstsFields } from "./HstsFields";
+import { certificateCoversHost } from "@/hooks/useCertificates";
 
 interface EditHostDialogProps {
   host: Host;
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  initialTab: "settings" | "ssl";
+  onIssueCert: () => void;
 }
 
 const Section = ({ title, icon: Icon, children, className }: { title: string, icon: LucideIcon, children: React.ReactNode, className?: string }) => (
@@ -42,6 +48,9 @@ const createEditHostForm = (host: Host | null): Partial<Host> => ({
   target: host?.target ?? "",
   scheme: host?.scheme ?? "http",
   ssl_forced: host?.ssl_forced ?? false,
+  hsts_enabled: host?.hsts_enabled ?? false,
+  hsts_subdomains: host?.hsts_subdomains ?? false,
+  certificate_domain: host?.certificate_domain ?? null,
   verify_ssl: host?.verify_ssl ?? true,
   upstream_sni: host?.upstream_sni || "",
   connection_timeout_ms: host?.connection_timeout_ms ?? null,
@@ -74,7 +83,7 @@ const createLocationForm = (location?: Partial<Location>): Location => ({
   max_request_body_bytes: location?.max_request_body_bytes ?? null,
 });
 
-export function EditHostDialog({ host, open, onOpenChange }: EditHostDialogProps) {
+export function EditHostDialog({ host, open, onOpenChange, initialTab, onIssueCert }: EditHostDialogProps) {
   const { t } = useTranslation();
   const addHostMutation = useAddHost();
   const addLocationMutation = useAddLocation();
@@ -84,6 +93,9 @@ export function EditHostDialog({ host, open, onOpenChange }: EditHostDialogProps
   const { data: accessLists } = useAccessLists();
 
   const [editFormHost, setEditFormHost] = useState<Partial<Host>>(() => createEditHostForm(host));
+  const [aliasText, setAliasText] = useState(() => (host.aliases ?? []).join("\n"));
+  const aliases = aliasText.split(/[,\n]/).map(domain => domain.trim()).filter(Boolean);
+  const domains = [host.domain, ...aliases];
   const [showAdvancedHostConfig, setShowAdvancedHostConfig] = useState(() => hasAdvancedConfig(host));
   const [showAdvancedLocationConfig, setShowAdvancedLocationConfig] = useState(false);
   const [editingLocationPath, setEditingLocationPath] = useState<string | null>(null);
@@ -122,10 +134,16 @@ export function EditHostDialog({ host, open, onOpenChange }: EditHostDialogProps
 
   const handleUpdateHost = () => {
     if (!host) return;
+    const certificate = editFormHost.certificate_domain;
+    if (certificate && domains.some(domain => !certificateCoversHost(certificate, domain))) {
+      toast.warning(t("hosts.certificateDoesNotMatch"));
+      return;
+    }
     
     const hostPayload = {
       ...editFormHost,
       domain: host.domain,
+      aliases,
       redirect_to: editFormHost.redirect_to || null,
       access_list_id: editFormHost.access_list_id === 0 ? null : editFormHost.access_list_id
     };
@@ -205,8 +223,8 @@ export function EditHostDialog({ host, open, onOpenChange }: EditHostDialogProps
           </DialogDescription>
         </DialogHeader>
         
-        <Tabs defaultValue="settings" className="w-full">
-          <TabsList className="grid w-full grid-cols-3 mb-6">
+        <Tabs defaultValue={initialTab} className="w-full">
+          <TabsList className="flex h-auto flex-wrap gap-1 w-full mb-6">
             <TabsTrigger value="settings" className="flex items-center gap-2">
               <Server className="h-4 w-4" /> {t('hosts.hostSettings')}
             </TabsTrigger>
@@ -216,8 +234,30 @@ export function EditHostDialog({ host, open, onOpenChange }: EditHostDialogProps
             <TabsTrigger value="headers" className="flex items-center gap-2">
               <Plus className="h-4 w-4" /> {t('hosts.customHeaders')} ({host?.headers?.length || 0})
             </TabsTrigger>
+            <TabsTrigger value="ssl" className="flex items-center gap-2">
+              <Shield className="h-4 w-4" /> {t("hosts.ssl")}
+            </TabsTrigger>
           </TabsList>
-          
+
+          <TabsContent value="ssl" className="space-y-6">
+            <Section title={t("hosts.ssl")} icon={Shield}>
+              <HostCertificateSelect domains={domains} value={editFormHost.certificate_domain}
+                onChange={certificate_domain => setEditFormHost({ ...editFormHost, certificate_domain })} />
+              <div className="flex items-center gap-2">
+                <input type="checkbox" id="edit_ssl_forced" className="h-4 w-4"
+                  checked={editFormHost.ssl_forced ?? false}
+                  onChange={event => setEditFormHost({ ...editFormHost, ssl_forced: event.target.checked })} />
+                <Label htmlFor="edit_ssl_forced">{t("hosts.forceSsl")}</Label>
+              </div>
+              <HstsFields enabled={editFormHost.hsts_enabled ?? false} subdomains={editFormHost.hsts_subdomains ?? false}
+                onChange={(hsts_enabled, hsts_subdomains) => setEditFormHost({ ...editFormHost, hsts_enabled, hsts_subdomains })} />
+            </Section>
+            <DialogFooter>
+              <Button variant="outline" onClick={onIssueCert}>{t("hosts.issueCert")}</Button>
+              <Button onClick={handleUpdateHost} disabled={addHostMutation.isPending}>{t("hosts.save")}</Button>
+            </DialogFooter>
+          </TabsContent>
+
           <TabsContent value="settings" className="space-y-6">
             <div className="flex flex-col gap-6">
               <Section title={t('hosts.general')} icon={Globe}>
@@ -228,18 +268,11 @@ export function EditHostDialog({ host, open, onOpenChange }: EditHostDialogProps
                       {host?.domain}
                     </div>
                   </div>
-                  <div className="flex items-center space-x-2 pb-3">
-                    <input 
-                      type="checkbox"
-                      id="edit_ssl_forced" 
-                      className="h-4 w-4 rounded border-gray-300 text-primary focus:ring-primary"
-                      checked={editFormHost.ssl_forced || false}
-                      onChange={(e) => setEditFormHost({...editFormHost, ssl_forced: e.target.checked})}
-                    />
-                    <Label htmlFor="edit_ssl_forced" className="cursor-pointer text-sm font-medium leading-none">
-                      {t('hosts.forceSsl')}
-                    </Label>
-                    <Badge variant="outline" className="text-[10px] bg-yellow-50 text-yellow-700 border-yellow-200">HTTPS Only</Badge>
+                  <div className="grid gap-2">
+                    <Label htmlFor="edit-host-aliases">{t("hosts.aliases")}</Label>
+                    <Textarea id="edit-host-aliases" rows={2} value={aliasText}
+                      onChange={event => setAliasText(event.target.value)} />
+                    <p className="text-xs text-muted-foreground">{t("hosts.aliasesHelp")}</p>
                   </div>
                 </div>
               </Section>

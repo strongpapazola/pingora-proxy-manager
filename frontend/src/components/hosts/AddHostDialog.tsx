@@ -13,6 +13,9 @@ import { useAddHost } from "@/hooks/useHosts";
 import { useAccessLists } from "@/hooks/useAccessLists";
 import { useTranslation } from "react-i18next";
 import { cn } from "@/lib/utils";
+import { certificateCoversHost } from "@/hooks/useCertificates";
+import { HostCertificateSelect } from "./HostCertificateSelect";
+import { HstsFields } from "./HstsFields";
 
 interface AddHostDialogProps {
   open: boolean;
@@ -60,12 +63,19 @@ export function AddHostDialog({ open, onOpenChange }: AddHostDialogProps) {
   const [bulkMode, setBulkMode] = useState(false);
   const [showAdvancedConfig, setShowAdvancedConfig] = useState(false);
   const [bulkDomains, setBulkDomains] = useState("");
+  const [aliasText, setAliasText] = useState("");
   const [newHost, setNewHost] = useState<Partial<Host>>(() => createEmptyHostForm());
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const domains = (bulkMode ? bulkDomains.split(/[,\n]/) : [newHost.domain ?? ""])
+    .map(domain => domain.trim())
+    .filter(Boolean);
+  const aliases = bulkMode ? [] : aliasText.split(/[,\n]/).map(domain => domain.trim()).filter(Boolean);
 
   const resetDialogState = () => {
     setBulkMode(false);
     setShowAdvancedConfig(false);
     setBulkDomains("");
+    setAliasText("");
     setNewHost(createEmptyHostForm());
   };
 
@@ -99,54 +109,35 @@ export function AddHostDialog({ open, onOpenChange }: AddHostDialogProps) {
     setTargets(current);
   };
 
-  const handleAddHost = () => {
-    if (bulkMode) {
-      const domains = bulkDomains
-        .split(/[,\n]/)
-        .map(d => d.trim())
-        .filter(d => d.length > 0);
-      
-      if (domains.length === 0) return toast.warning(t('hosts.bulkWarning'));
-      
-      let created = 0;
-      domains.forEach((domain) => {
-        const hostPayload = {
-          ...newHost,
-          domain,
-          target: newHost.target || "127.0.0.1:8080",
-          redirect_to: newHost.redirect_to || null,
-          access_list_id: newHost.access_list_id === 0 ? null : newHost.access_list_id
-        };
-        
-        addHostMutation.mutate(hostPayload, {
-          onSuccess: () => {
-            created++;
-            if (created === domains.length) {
-              resetDialogState();
-              onOpenChange(false);
-              toast.success(t('hosts.bulkSuccess', { count: created }));
-            }
-          }
-        });
-      });
+  const handleAddHost = async () => {
+    if (domains.length === 0) {
+      toast.warning(t(bulkMode ? 'hosts.bulkWarning' : 'hosts.domainRequired'));
       return;
     }
-    
-    if (!newHost.domain) return toast.warning(t('hosts.domainRequired'));
-    
+    const certificate = newHost.certificate_domain;
+    if (certificate && [...domains, ...aliases].some(domain => !certificateCoversHost(certificate, domain))) {
+      toast.warning(t("hosts.certificateDoesNotMatch"));
+      return;
+    }
+
     const hostPayload = {
       ...newHost,
+      aliases: bulkMode ? undefined : aliases,
       target: newHost.target || "127.0.0.1:8080",
       redirect_to: newHost.redirect_to || null,
       access_list_id: newHost.access_list_id === 0 ? null : newHost.access_list_id
     };
 
-    addHostMutation.mutate(hostPayload, {
-      onSuccess: () => {
-        resetDialogState();
-        onOpenChange(false);
-      }
-    });
+    setIsSubmitting(true);
+    const results = await Promise.allSettled(domains.map(domain =>
+      addHostMutation.mutateAsync({ ...hostPayload, domain })
+    ));
+    setIsSubmitting(false);
+    if (results.every(result => result.status === "fulfilled")) {
+      resetDialogState();
+      onOpenChange(false);
+      if (bulkMode) toast.success(t('hosts.bulkSuccess', { count: domains.length }));
+    }
   };
 
 
@@ -196,7 +187,7 @@ export function AddHostDialog({ open, onOpenChange }: AddHostDialogProps) {
                   <Input 
                     value={newHost.domain} 
                     onChange={e => setNewHost({...newHost, domain: e.target.value})} 
-                    placeholder={t('hosts.domainPlaceholder')} 
+                    placeholder={t('hosts.domainPlaceholder')}
                   />
                 )}
                 {bulkMode && (
@@ -205,20 +196,36 @@ export function AddHostDialog({ open, onOpenChange }: AddHostDialogProps) {
                   </p>
                 )}
               </div>
-              <div className="flex items-center space-x-2 self-end pb-3">
-                <input 
-                  type="checkbox"
-                  id="ssl_forced" 
-                  className="h-4 w-4 rounded border-gray-300 text-primary focus:ring-primary"
-                  checked={newHost.ssl_forced || false}
-                  onChange={(e) => setNewHost({...newHost, ssl_forced: e.target.checked})}
-                />
-                <Label htmlFor="ssl_forced" className="cursor-pointer text-sm font-medium leading-none peer-disabled:cursor-not-allowed peer-disabled:opacity-70">
-                  {t('hosts.forceSsl')}
-                </Label>
-                <Badge variant="outline" className="text-[10px] bg-yellow-50 text-yellow-700 border-yellow-200">{t('hosts.httpsOnly')}</Badge>
-              </div>
+              {!bulkMode && (
+                <div className="grid gap-2">
+                  <Label htmlFor="create-host-aliases">{t("hosts.aliases")}</Label>
+                  <Textarea id="create-host-aliases" rows={2} value={aliasText}
+                    onChange={event => setAliasText(event.target.value)} />
+                  <p className="text-xs text-muted-foreground">{t("hosts.aliasesHelp")}</p>
+                </div>
+              )}
             </div>
+          </Section>
+
+          <Section title={t("hosts.ssl")} icon={Shield}>
+            <HostCertificateSelect
+              domains={[...domains, ...aliases]}
+              value={newHost.certificate_domain}
+              onChange={certificate_domain => setNewHost({ ...newHost, certificate_domain })}
+            />
+            <div className="flex items-center gap-2">
+              <input
+                type="checkbox"
+                id="ssl_forced"
+                className="h-4 w-4"
+                checked={newHost.ssl_forced ?? false}
+                onChange={event => setNewHost({ ...newHost, ssl_forced: event.target.checked })}
+              />
+              <Label htmlFor="ssl_forced">{t("hosts.forceSsl")}</Label>
+              <Badge variant="outline" className="text-[10px] bg-yellow-50 text-yellow-700 border-yellow-200">{t("hosts.httpsOnly")}</Badge>
+            </div>
+            <HstsFields enabled={newHost.hsts_enabled ?? false} subdomains={newHost.hsts_subdomains ?? false}
+              onChange={(hsts_enabled, hsts_subdomains) => setNewHost({ ...newHost, hsts_enabled, hsts_subdomains })} />
           </Section>
 
           <Section title={t('hosts.upstream')} icon={Server}>
@@ -405,8 +412,8 @@ export function AddHostDialog({ open, onOpenChange }: AddHostDialogProps) {
 
 
         <DialogFooter className="border-t pt-4">
-          <Button onClick={handleAddHost} disabled={addHostMutation.isPending} className="w-full md:w-auto px-8">
-            {addHostMutation.isPending && <RefreshCw className="mr-2 h-4 w-4 animate-spin" />}
+          <Button onClick={handleAddHost} disabled={isSubmitting} className="w-full md:w-auto px-8">
+            {isSubmitting && <RefreshCw className="mr-2 h-4 w-4 animate-spin" />}
             {t('common.save')}
           </Button>
         </DialogFooter>

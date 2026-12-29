@@ -1,7 +1,7 @@
 import { useState, useMemo } from "react";
 import { RefreshCw } from "lucide-react";
 import { useTranslation } from "react-i18next";
-import { useHosts, useDeleteHost } from "@/hooks/useHosts";
+import { useHosts, useDeleteHost, useSetHostEnabled } from "@/hooks/useHosts";
 import { useCertificates } from "@/hooks/useCertificates";
 import { useAuth } from "@/App";
 import type { Host } from "@/hooks/useHosts";
@@ -21,12 +21,13 @@ export function HostsTab() {
   const { data: hosts, isLoading, refetch } = useHosts();
   const { certs } = useCertificates();
   const deleteHostMutation = useDeleteHost();
+  const setHostEnabled = useSetHostEnabled();
 
   const [searchQuery, setSearchQuery] = useState("");
   const [isAddOpen, setIsAddOpen] = useState(false);
   const [isEditOpen, setIsEditOpen] = useState(false);
   const [isCertOpen, setIsCertOpen] = useState(false);
-  const [editingHost, setEditingHost] = useState<Host | null>(null);
+  const [editingHost, setEditingHost] = useState<{ host: Host; tab: "settings" | "ssl" } | null>(null);
   const [certDomain, setCertDomain] = useState<string | null>(null);
 
   const handleDeleteHost = (domain: string) => {
@@ -39,13 +40,13 @@ export function HostsTab() {
     setIsCertOpen(true);
   };
 
-  const openEdit = (host: Host) => {
-    setEditingHost(host);
+  const openEdit = (host: Host, tab: "settings" | "ssl") => {
+    setEditingHost({ host, tab });
     setIsEditOpen(true);
   };
 
   const filteredHosts = useMemo(() => (hosts || []).filter(h => 
-    h.domain.toLowerCase().includes(searchQuery.toLowerCase())
+    [h.domain, ...(h.aliases ?? [])].some(domain => domain.toLowerCase().includes(searchQuery.toLowerCase()))
   ), [hosts, searchQuery]);
 
   return (
@@ -78,15 +79,18 @@ export function HostsTab() {
             certs={certs}
             canManageHosts={canManageHosts} 
             onEdit={openEdit} 
-            onIssueCert={handleIssueCert} 
+            onSetEnabled={(domain, enabled) => setHostEnabled.mutate({ domain, enabled })}
+            statusUpdating={setHostEnabled.isPending}
             onDelete={handleDeleteHost} 
           />
        </CardContent>
 
       {isEditOpen && editingHost && (
         <EditHostDialog
-          key={editingHost.domain}
-          host={editingHost}
+          key={editingHost.host.domain}
+          host={editingHost.host}
+          initialTab={editingHost.tab}
+          onIssueCert={() => handleIssueCert(editingHost.host.domain)}
           open={isEditOpen}
           onOpenChange={setIsEditOpen}
         />

@@ -1,7 +1,8 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useDnsProviders, type CreateDnsProviderReq } from "../../hooks/useDnsProviders";
-import { useCertificates, type CreateCertReq } from "../../hooks/useCertificates";
+import { useCertificates, type Cert, type CreateCertReq } from "../../hooks/useCertificates";
+import { ApiError } from "@/lib/api";
 import {
   Table,
   TableBody,
@@ -11,6 +12,7 @@ import {
   TableRow,
 } from "../ui/table";
 import { Button } from "../ui/button";
+import { Badge } from "../ui/badge";
 import {
   Dialog,
   DialogContent,
@@ -69,7 +71,7 @@ export function CertificatesTab() {
 
 function IssuedCertificates() {
   const { t } = useTranslation();
-  const { certs, requestCert } = useCertificates();
+  const { certs, requestCert, deleteCert, isDeleting, isLoading, isError } = useCertificates();
   const { dnsProviders } = useDnsProviders();
   const [isCreateOpen, setIsCreateOpen] = useState(false);
   const [newCert, setNewCert] = useState<CreateCertReq>({
@@ -91,6 +93,17 @@ function IssuedCertificates() {
     } catch (e) {
       toast.error(t('certificates.certRequestFailed'));
       console.error(e);
+    }
+  };
+
+  const handleDelete = async (cert: Cert) => {
+    if (!confirm(t("certificates.deleteCertificateConfirm", { domain: cert.domain }))) return;
+    try {
+      await deleteCert(cert.id);
+      toast.success(t("certificates.certificateDeleted"));
+    } catch (error) {
+      const conflict = error instanceof ApiError && error.status === 409;
+      toast.error(t(conflict ? "certificates.certificateInUse" : "certificates.certificateDeleteFailed"));
     }
   };
 
@@ -178,13 +191,15 @@ function IssuedCertificates() {
               <TableHead>{t('certificates.domain')}</TableHead>
               <TableHead>{t('certificates.expires')}</TableHead>
               <TableHead>{t('certificates.status')}</TableHead>
+              <TableHead>{t("certificates.usage")}</TableHead>
+              <TableHead className="text-right">{t("certificates.actions")}</TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
-            {certs.length === 0 ? (
+            {isLoading || isError || certs.length === 0 ? (
               <TableRow>
-                <TableCell colSpan={3} className="text-center h-24 text-muted-foreground">
-                  {t('certificates.noCertificatesFound')}
+                <TableCell colSpan={5} className="text-center h-24 text-muted-foreground">
+                  {t(isLoading ? "certificates.loading" : isError ? "hosts.certificatesUnavailable" : "certificates.noCertificatesFound")}
                 </TableCell>
               </TableRow>
             ) : (
@@ -192,6 +207,9 @@ function IssuedCertificates() {
                 const daysLeft = Math.floor((cert.expires_at - now) / 86400);
                 const isExpired = daysLeft < 0;
                 const isWarning = daysLeft < 30;
+                const hosts = cert.used_by ?? [];
+                const inUse = hosts.length > 0;
+                const deleteLabel = t("certificates.deleteCertificate", { domain: cert.domain });
 
                 return (
                   <TableRow key={cert.id}>
@@ -219,6 +237,19 @@ function IssuedCertificates() {
                           <CheckCircle className="h-4 w-4" /> {t('certificates.valid')}
                         </span>
                       )}
+                    </TableCell>
+                    <TableCell>
+                      <Badge variant={inUse ? "default" : "secondary"} title={hosts.join(", ")}>
+                        {inUse ? t("certificates.inUse", { count: hosts.length }) : t("certificates.notInUse")}
+                      </Badge>
+                    </TableCell>
+                    <TableCell className="text-right">
+                      <span title={inUse ? t("certificates.certificateInUse") : deleteLabel}>
+                        <Button variant="ghost" size="icon" aria-label={deleteLabel}
+                          onClick={() => handleDelete(cert)} disabled={inUse || isDeleting || !cert.used_by}>
+                          <Trash2 className="h-4 w-4 text-destructive" />
+                        </Button>
+                      </span>
                     </TableCell>
                   </TableRow>
                 );

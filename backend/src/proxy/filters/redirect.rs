@@ -57,6 +57,7 @@ impl ProxyFilter for RedirectFilter {
                     let _ = session.respond_error(constants::http::INTERNAL_ERROR).await;
                     return Ok(FilterResult::Handled);
                 }
+                super::ssl::apply_hsts(session, &mut header, host_config)?;
 
                 session
                     .write_response_header(Box::new(header), true)

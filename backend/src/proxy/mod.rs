@@ -177,6 +177,9 @@ impl ProxyHttp for DynamicProxy {
                 .to_string()
         };
 
+        let host = crate::tls_manager::certificate_domain(&host)
+            .filter(|host| !host.starts_with("*."))
+            .unwrap_or_default();
         ctx.host = host.clone();
 
         // 3. 설정 조회 및 호스트 기반 필터
@@ -353,6 +356,18 @@ impl ProxyHttp for DynamicProxy {
                     }
                 }
             }
+        }
+        Ok(())
+    }
+
+    async fn response_filter(
+        &self,
+        session: &mut Session,
+        response: &mut ResponseHeader,
+        ctx: &mut Self::CTX,
+    ) -> Result<()> {
+        if let Some(host) = &ctx.host_config {
+            filters::ssl::apply_hsts(session, response, host)?;
         }
         Ok(())
     }
@@ -664,6 +679,11 @@ mod tests {
             "upgrade.local".to_string(),
             HostConfig {
                 id: 1,
+                enabled: true,
+                aliases: vec![],
+                hsts_enabled: false,
+                hsts_subdomains: false,
+                certificate_domain: None,
                 targets: vec![TEST_UPGRADE_ORIGIN_ADDR.to_string()],
                 scheme: "http".to_string(),
                 locations: vec![],
@@ -685,6 +705,11 @@ mod tests {
             "location.local".to_string(),
             HostConfig {
                 id: 2,
+                enabled: true,
+                aliases: vec![],
+                hsts_enabled: false,
+                hsts_subdomains: false,
+                certificate_domain: None,
                 targets: vec![TEST_HANGING_ORIGIN_ADDR.to_string()],
                 scheme: "http".to_string(),
                 locations: vec![LocationConfig {
@@ -717,6 +742,11 @@ mod tests {
             "hang.local".to_string(),
             HostConfig {
                 id: 3,
+                enabled: true,
+                aliases: vec![],
+                hsts_enabled: false,
+                hsts_subdomains: false,
+                certificate_domain: None,
                 targets: vec![TEST_HANGING_ORIGIN_ADDR.to_string()],
                 scheme: "http".to_string(),
                 locations: vec![],
@@ -738,6 +768,11 @@ mod tests {
             "slow-host.local".to_string(),
             HostConfig {
                 id: 4,
+                enabled: true,
+                aliases: vec![],
+                hsts_enabled: false,
+                hsts_subdomains: false,
+                certificate_domain: None,
                 targets: vec![TEST_SLOW_ORIGIN_ADDR.to_string()],
                 scheme: "http".to_string(),
                 locations: vec![],
@@ -759,6 +794,11 @@ mod tests {
             "slow-location.local".to_string(),
             HostConfig {
                 id: 5,
+                enabled: true,
+                aliases: vec![],
+                hsts_enabled: false,
+                hsts_subdomains: false,
+                certificate_domain: None,
                 targets: vec![TEST_HANGING_ORIGIN_ADDR.to_string()],
                 scheme: "http".to_string(),
                 locations: vec![LocationConfig {
@@ -791,6 +831,11 @@ mod tests {
             "limited.local".to_string(),
             HostConfig {
                 id: 6,
+                enabled: true,
+                aliases: vec![],
+                hsts_enabled: false,
+                hsts_subdomains: false,
+                certificate_domain: None,
                 targets: vec![TEST_BODY_ORIGIN_ADDR.to_string()],
                 scheme: "http".to_string(),
                 locations: vec![],
@@ -808,10 +853,29 @@ mod tests {
             },
         );
 
+        let mut wildcard = hosts["limited.local"].clone();
+        wildcard.id = 7;
+        wildcard.aliases = vec!["alias.local".to_string()];
+        wildcard.hsts_enabled = true;
+        wildcard.hsts_subdomains = true;
+        wildcard.max_request_body_bytes = None;
+        hosts.insert("*.wild.local".to_string(), wildcard);
+        let mut more_specific = hosts["*.wild.local"].clone();
+        more_specific.id = 8;
+        more_specific.aliases.clear();
+        more_specific.hsts_subdomains = false;
+        hosts.insert("*.deep.wild.local".to_string(), more_specific);
+
+        let mut disabled = hosts["limited.local"].clone();
+        disabled.enabled = false;
+        hosts.insert("disabled.local".to_string(), disabled);
+        let mut exception = hosts["disabled.local"].clone();
+        exception.id = 9;
+        hosts.insert("blocked.wild.local".to_string(), exception);
+
         ProxyConfig {
             hosts,
-            access_lists: HashMap::new(),
-            headers: HashMap::new(),
+            ..ProxyConfig::default()
         }
     }
 
@@ -978,6 +1042,11 @@ mod tests {
         let mut peer = HttpPeer::new("127.0.0.1:80", false, String::new());
         let host = HostConfig {
             id: 1,
+            enabled: true,
+            aliases: vec![],
+            hsts_enabled: false,
+            hsts_subdomains: false,
+            certificate_domain: None,
             targets: vec!["127.0.0.1:80".to_string()],
             scheme: "http".to_string(),
             locations: vec![],
@@ -1011,6 +1080,11 @@ mod tests {
     fn upgraded_requests_ignore_request_body_limits() {
         let host = HostConfig {
             id: 1,
+            enabled: true,
+            aliases: vec![],
+            hsts_enabled: false,
+            hsts_subdomains: false,
+            certificate_domain: None,
             targets: vec!["127.0.0.1:80".to_string()],
             scheme: "http".to_string(),
             locations: vec![],
@@ -1037,6 +1111,11 @@ mod tests {
         let mut peer = HttpPeer::new("127.0.0.1:80", false, String::new());
         let host = HostConfig {
             id: 1,
+            enabled: true,
+            aliases: vec![],
+            hsts_enabled: false,
+            hsts_subdomains: false,
+            certificate_domain: None,
             targets: vec!["127.0.0.1:80".to_string()],
             scheme: "http".to_string(),
             locations: vec![],
@@ -1076,6 +1155,11 @@ mod tests {
     fn location_timeout_overrides_host_timeout() {
         let host = HostConfig {
             id: 1,
+            enabled: true,
+            aliases: vec![],
+            hsts_enabled: false,
+            hsts_subdomains: false,
+            certificate_domain: None,
             targets: vec!["127.0.0.1:80".to_string()],
             scheme: "http".to_string(),
             locations: vec![],
@@ -1262,6 +1346,62 @@ mod tests {
             "slow location request should wait past the host timeout and honor the location override"
         );
         assert_eq!(status, 200);
+    }
+
+    #[tokio::test]
+    async fn routes_aliases_and_wildcards_and_sends_hsts_only_for_https() {
+        init_test_stack();
+        for (host, forwarded_proto, expected_status, expected_hsts) in [
+            (
+                "ALIAS.local.",
+                "https",
+                200,
+                Some("max-age=31536000; includeSubDomains"),
+            ),
+            ("foo.wild.local", "http", 200, None),
+            (
+                "foo.deep.wild.local",
+                "https",
+                200,
+                Some("max-age=31536000"),
+            ),
+            ("blocked.wild.local", "https", 404, None),
+            ("wild.local", "https", 404, None),
+        ] {
+            let mut stream = TcpStream::connect(TEST_PROXY_ADDR).await.unwrap();
+            let request = format!("GET / HTTP/1.1\r\nHost: {host}\r\nX-Forwarded-Proto: {forwarded_proto}\r\nConnection: close\r\n\r\n");
+            stream.write_all(request.as_bytes()).await.unwrap();
+            let response = timeout(Duration::from_secs(5), read_until_header_end(&mut stream))
+                .await
+                .unwrap()
+                .unwrap();
+            let response = String::from_utf8_lossy(&response).to_ascii_lowercase();
+            assert!(
+                response.starts_with(&format!("http/1.1 {expected_status} ")),
+                "{host}: {response}"
+            );
+            let hsts = response
+                .lines()
+                .find_map(|line| line.strip_prefix("strict-transport-security: "));
+            let expected = expected_hsts.map(str::to_ascii_lowercase);
+            assert_eq!(hsts, expected.as_deref(), "{host}");
+        }
+    }
+
+    #[tokio::test]
+    async fn disabled_host_returns_not_found() {
+        init_test_stack();
+
+        let mut stream = TcpStream::connect(TEST_PROXY_ADDR).await.unwrap();
+        stream
+            .write_all(b"GET /upload HTTP/1.1\r\nHost: disabled.local\r\nConnection: close\r\n\r\n")
+            .await
+            .unwrap();
+        let (status, _) = timeout(Duration::from_secs(5), read_response_header(&mut stream))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(status, constants::http::NOT_FOUND);
     }
 
     #[tokio::test]

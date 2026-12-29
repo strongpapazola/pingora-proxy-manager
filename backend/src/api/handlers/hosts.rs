@@ -2,17 +2,19 @@ use crate::api::{
     sync_state,
     types::{
         CreateHeaderReq, CreateHostReq, CreateLocationReq, DeleteLocationQuery, HeaderRes, HostRes,
-        LocationRes,
+        LocationRes, UpdateHostStatusReq,
     },
     ApiState,
 };
 use crate::auth::Claims;
 use crate::db;
 use crate::error::AppError;
+use crate::tls_manager::{certificate_covers_domain, certificate_domain};
 use axum::{
     extract::{Json, Path as AxumPath, Query, State},
     http::StatusCode,
 };
+use std::collections::HashSet;
 
 fn to_i64_opt(value: Option<u64>) -> Option<i64> {
     value.and_then(|v| i64::try_from(v).ok())
@@ -32,6 +34,11 @@ pub async fn list_hosts(
         .iter()
         .map(|(d, c)| HostRes {
             domain: d.clone(),
+            enabled: c.enabled,
+            aliases: c.aliases.clone(),
+            hsts_enabled: c.hsts_enabled,
+            hsts_subdomains: c.hsts_subdomains,
+            certificate_domain: c.certificate_domain.clone(),
             // Join Vec<String> back to String for API compatibility
             target: c.targets.join(","),
             scheme: c.scheme.clone(),
@@ -100,8 +107,83 @@ pub async fn add_host(
         ));
     }
 
+    let _cert_changes = state.app_state.cert_changes.lock().await;
+    let name = certificate_domain(payload.domain.trim())
+        .ok_or_else(|| AppError::BadRequest("Invalid proxy host domain".to_string()))?;
+    let hosts = db::get_all_hosts(&state.db_pool).await?;
+    let existing = hosts
+        .iter()
+        .find(|host| host.domain == payload.domain)
+        .or_else(|| {
+            hosts
+                .iter()
+                .find(|host| certificate_domain(&host.domain).as_deref() == Some(&name))
+        });
+    let domain = existing.map_or(name.as_str(), |host| host.domain.as_str());
+
+    let mut names = HashSet::from([name.clone()]);
+    let aliases = payload
+        .aliases
+        .as_deref()
+        .or_else(|| existing.map(|host| host.aliases.as_slice()))
+        .unwrap_or_default()
+        .iter()
+        .map(|alias| {
+            certificate_domain(alias.trim())
+                .ok_or_else(|| AppError::BadRequest(format!("Invalid proxy host domain: {alias}")))
+        })
+        .collect::<Result<Vec<_>, _>>()?
+        .into_iter()
+        .filter(|alias| names.insert(alias.clone()))
+        .collect::<Vec<_>>();
+    for host in hosts.iter().filter(|host| host.domain != domain) {
+        for claimed in std::iter::once(&host.domain).chain(host.aliases.iter()) {
+            if certificate_domain(claimed).is_some_and(|claimed| names.contains(&claimed)) {
+                return Err(AppError::Conflict(format!(
+                    "Domain {claimed} is assigned to another proxy host"
+                )));
+            }
+        }
+    }
+
+    let certificate = match payload.certificate_domain.as_ref() {
+        Some(Some(name)) => {
+            let name = certificate_domain(name)
+                .ok_or_else(|| AppError::BadRequest("Invalid certificate name".to_string()))?;
+            if db::get_cert(&state.db_pool, &name).await?.is_none() {
+                return Err(AppError::BadRequest(
+                    "The selected certificate is unavailable".to_string(),
+                ));
+            }
+            Some(Some(name))
+        }
+        Some(None) => Some(None),
+        None => None,
+    };
+    let selected = match &certificate {
+        Some(name) => name.as_deref(),
+        None => existing.and_then(|host| host.certificate_domain.as_deref()),
+    };
+    if let Some(selected) = selected {
+        if names
+            .iter()
+            .any(|name| !certificate_covers_domain(selected, name))
+        {
+            return Err(AppError::BadRequest(
+                "The selected certificate must cover every proxy host domain".to_string(),
+            ));
+        }
+    }
+
     let scheme = payload.scheme.clone().unwrap_or_else(|| "http".to_string());
     let ssl_forced = payload.ssl_forced.unwrap_or(false);
+    let hsts_enabled = payload
+        .hsts_enabled
+        .unwrap_or_else(|| existing.is_some_and(|host| host.hsts_enabled));
+    let hsts_subdomains = hsts_enabled
+        && payload
+            .hsts_subdomains
+            .unwrap_or_else(|| existing.is_some_and(|host| host.hsts_subdomains));
     let verify_ssl = payload.verify_ssl.unwrap_or(true);
     let redirect_status = payload.redirect_status.unwrap_or(301);
     let connection_timeout_ms = sanitize_optional_i64(payload.connection_timeout_ms);
@@ -109,14 +191,16 @@ pub async fn add_host(
     let write_timeout_ms = sanitize_optional_i64(payload.write_timeout_ms);
     let max_request_body_bytes = sanitize_optional_i64(payload.max_request_body_bytes);
 
-    let is_update = db::get_host_id(&state.db_pool, &payload.domain)
-        .await?
-        .is_some();
+    let is_update = existing.is_some();
 
     db::upsert_host(
         &state.db_pool,
         db::UpsertHostParams {
-            domain: &payload.domain,
+            domain,
+            aliases: &aliases,
+            hsts_enabled,
+            hsts_subdomains,
+            certificate_domain: certificate.as_ref().map(|name| name.as_deref()),
             target: &payload.target, // DB expects String, so this is fine (CSV)
             scheme: &scheme,
             ssl_forced,
@@ -135,11 +219,14 @@ pub async fn add_host(
 
     let action = if is_update { "update" } else { "create" };
     let details = format!(
-        "domain={}, target={}, scheme={}, ssl_forced={}, verify_ssl={}, upstream_sni={:?}, connection_timeout_ms={:?}, read_timeout_ms={:?}, write_timeout_ms={:?}, max_request_body_bytes={:?}, redirect_to={:?}, access_list_id={:?}",
-        payload.domain,
+        "domain={}, aliases={:?}, target={}, scheme={}, ssl_forced={}, hsts_enabled={}, hsts_subdomains={}, verify_ssl={}, upstream_sni={:?}, connection_timeout_ms={:?}, read_timeout_ms={:?}, write_timeout_ms={:?}, max_request_body_bytes={:?}, redirect_to={:?}, access_list_id={:?}",
+        domain,
+        aliases,
         payload.target,
         scheme,
         ssl_forced,
+        hsts_enabled,
+        hsts_subdomains,
         verify_ssl,
         payload.upstream_sni,
         connection_timeout_ms,
@@ -155,7 +242,7 @@ pub async fn add_host(
         Some(claims.user_id),
         action,
         "host",
-        Some(&payload.domain),
+        Some(domain),
         Some(&details),
         None,
     )
@@ -163,6 +250,35 @@ pub async fn add_host(
 
     sync_state(&state).await;
     Ok(StatusCode::CREATED)
+}
+
+pub async fn update_host_status(
+    claims: Claims,
+    State(state): State<ApiState>,
+    AxumPath(domain): AxumPath<String>,
+    Json(payload): Json<UpdateHostStatusReq>,
+) -> Result<StatusCode, AppError> {
+    if !claims.can_manage_hosts() {
+        return Err(AppError::Forbidden("Insufficient permissions".to_string()));
+    }
+    let _cert_changes = state.app_state.cert_changes.lock().await;
+    if !db::set_host_enabled(&state.db_pool, &domain, payload.enabled).await? {
+        return Err(AppError::NotFound(format!("Host {} not found", domain)));
+    }
+    let action = if payload.enabled { "enable" } else { "disable" };
+    let _ = db::insert_audit_log(
+        &state.db_pool,
+        &claims.sub,
+        Some(claims.user_id),
+        action,
+        "host",
+        Some(&domain),
+        None,
+        None,
+    )
+    .await;
+    sync_state(&state).await;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 pub async fn delete_host_handler(
@@ -173,6 +289,7 @@ pub async fn delete_host_handler(
     if !claims.can_manage_hosts() {
         return Err(AppError::Forbidden("Insufficient permissions".to_string()));
     }
+    let _cert_changes = state.app_state.cert_changes.lock().await;
 
     db::delete_host(&state.db_pool, &domain).await?;
 

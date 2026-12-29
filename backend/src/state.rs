@@ -1,9 +1,12 @@
+use crate::tls_manager::{certificate_covers_domain, certificate_domain, CertKeyPair};
 use arc_swap::ArcSwap;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use tokio::sync::{Mutex, RwLock};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LocationConfig {
@@ -26,6 +29,15 @@ pub struct LocationConfig {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HostConfig {
     pub id: i64,
+    #[serde(default = "default_enabled")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub aliases: Vec<String>,
+    #[serde(default)]
+    pub hsts_enabled: bool,
+    #[serde(default)]
+    pub hsts_subdomains: bool,
+    pub certificate_domain: Option<String>,
     // Changed: target -> targets for load balancing
     pub targets: Vec<String>,
     pub scheme: String, // "http" or "https"
@@ -50,6 +62,10 @@ pub struct HostConfig {
 
 fn default_redirect_status() -> u16 {
     301
+}
+
+fn default_enabled() -> bool {
+    true
 }
 
 fn default_verify_ssl() -> bool {
@@ -97,6 +113,38 @@ pub struct ProxyConfig {
     /// Host ID to header configurations mapping.
     #[serde(skip)]
     pub headers: HashMap<i64, Vec<HeaderConfig>>,
+    #[serde(skip)]
+    pub host_routes: HashMap<String, String>,
+}
+
+impl ProxyConfig {
+    pub fn route(&self, domain: &str) -> Option<(&str, &HostConfig)> {
+        let name = certificate_domain(domain)?;
+        if let Some(key) = self.host_routes.get(&name) {
+            return self.hosts.get(key).map(|host| (key.as_str(), host));
+        }
+        let (_, suffix) = name.split_once('.')?;
+        if name.starts_with("*.") {
+            return None;
+        }
+        self.wildcard_route(suffix)
+    }
+
+    pub fn wildcard_route(&self, mut suffix: &str) -> Option<(&str, &HostConfig)> {
+        loop {
+            if let Some(key) = self.host_routes.get(&format!("*.{suffix}")) {
+                return self.hosts.get(key).map(|host| (key.as_str(), host));
+            }
+            suffix = suffix.split_once('.')?.1;
+        }
+    }
+
+    pub fn selected_certificate(&self, domain: &str) -> Option<&str> {
+        let (_, host) = self.route(domain)?;
+        host.certificate_domain
+            .as_deref()
+            .filter(|cert| certificate_covers_domain(cert, domain))
+    }
 }
 
 /// Real-time traffic metrics using atomic counters.
@@ -131,6 +179,9 @@ impl Metrics {
 pub struct AppState {
     /// Thread-safe, lock-free access to proxy configuration.
     pub config: Arc<ArcSwap<ProxyConfig>>,
+    pub cert_dir: PathBuf,
+    pub cert_cache: Arc<RwLock<HashMap<String, CertKeyPair>>>,
+    pub cert_changes: Arc<Mutex<()>>,
 
     /// Real-time traffic statistics.
     pub metrics: Arc<Metrics>,
@@ -146,6 +197,9 @@ impl AppState {
 
         Self {
             config: Arc::new(ArcSwap::from_pointee(ProxyConfig::default())),
+            cert_dir: PathBuf::from("data/certs"),
+            cert_cache: Arc::new(RwLock::new(HashMap::new())),
+            cert_changes: Arc::new(Mutex::new(())),
             metrics: Arc::new(Metrics::new()),
             error_template: Arc::new(ArcSwap::from_pointee(error_template_str)),
         }
@@ -154,7 +208,10 @@ impl AppState {
     /// 특정 호스트에 대한 설정을 조회합니다.
     pub fn get_host_config(&self, host: &str) -> Option<HostConfig> {
         let config = self.config.load();
-        config.hosts.get(host).cloned()
+        config
+            .route(host)
+            .filter(|(_, config)| config.enabled)
+            .map(|(_, config)| config.clone())
     }
 
     pub fn get_access_list(&self, id: i64) -> Option<AccessListConfig> {
@@ -169,7 +226,20 @@ impl AppState {
     }
 
     /// 설정을 통째로 교체합니다. (Atomic)
-    pub fn update_config(&self, new_config: ProxyConfig) {
+    pub fn update_config(&self, mut new_config: ProxyConfig) {
+        let mut hosts: Vec<_> = new_config.hosts.iter().collect();
+        hosts.sort_unstable_by_key(|(_, host)| host.id);
+        new_config.host_routes.clear();
+        for (domain, host) in hosts {
+            for name in std::iter::once(domain).chain(&host.aliases) {
+                if let Some(name) = certificate_domain(name) {
+                    new_config
+                        .host_routes
+                        .entry(name)
+                        .or_insert_with(|| domain.clone());
+                }
+            }
+        }
         self.config.store(Arc::new(new_config));
     }
 

@@ -34,6 +34,9 @@ pub enum AppError {
 
     #[error("Bad request: {0}")]
     BadRequest(String),
+
+    #[error("Conflict: {0}")]
+    Conflict(String),
 }
 
 #[derive(Serialize)]
@@ -54,6 +57,7 @@ impl IntoResponse for AppError {
             AppError::Lock(_) => (StatusCode::INTERNAL_SERVER_ERROR, "LOCK_ERROR"),
             AppError::Forbidden(_) => (StatusCode::FORBIDDEN, "FORBIDDEN"),
             AppError::BadRequest(_) => (StatusCode::BAD_REQUEST, "BAD_REQUEST"),
+            AppError::Conflict(_) => (StatusCode::CONFLICT, "CONFLICT"),
         };
 
         let body = Json(ErrorResponse {

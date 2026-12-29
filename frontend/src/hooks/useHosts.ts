@@ -1,6 +1,7 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/lib/api";
 import { toast } from "sonner";
+import i18n from "@/i18n";
 
 export interface Location {
   path: string;
@@ -24,6 +25,11 @@ export interface Header {
 
 export interface Host {
   domain: string;
+  enabled: boolean;
+  aliases?: string[];
+  hsts_enabled?: boolean;
+  hsts_subdomains?: boolean;
+  certificate_domain?: string | null;
   target: string;
   scheme: "http" | "https";
   ssl_forced?: boolean;
@@ -38,6 +44,24 @@ export interface Host {
   locations?: Location[];
   access_list_id?: number | null;
   headers?: Header[]; // Added headers field
+}
+
+export function useSetHostEnabled() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ domain, enabled }: { domain: string; enabled: boolean }) =>
+      api.request(`/hosts/${encodeURIComponent(domain)}/status`, {
+        method: "PATCH",
+        body: JSON.stringify({ enabled }),
+      }),
+    onSuccess: async () => {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["hosts"] }),
+        queryClient.invalidateQueries({ queryKey: ["certs"] }),
+      ]);
+    },
+    onError: () => toast.error(i18n.t("hosts.statusUpdateFailed")),
+  });
 }
 
 export interface Stream {
@@ -63,6 +87,7 @@ export function useAddHost() {
     onSuccess: () => {
       toast.success("Host added");
       queryClient.invalidateQueries({ queryKey: ["hosts"] });
+      queryClient.invalidateQueries({ queryKey: ["certs"] });
     },
     onError: () => toast.error("Failed to add host"),
   });
@@ -76,6 +101,7 @@ export function useDeleteHost() {
     onSuccess: () => {
       toast.success("Host deleted");
       queryClient.invalidateQueries({ queryKey: ["hosts"] });
+      queryClient.invalidateQueries({ queryKey: ["certs"] });
     },
     onError: () => toast.error("Failed to delete host"),
   });

@@ -51,6 +51,20 @@ impl AcmeManager {
         domain: &str,
         provider_id: Option<i64>,
     ) -> Result<(), Box<dyn Error>> {
+        self.issue_certificate(domain, provider_id, None).await
+    }
+
+    pub async fn renew_certificate(&self, cert: &db::CertRow) -> Result<(), Box<dyn Error>> {
+        self.issue_certificate(&cert.domain, cert.provider_id, Some(cert.id))
+            .await
+    }
+
+    async fn issue_certificate(
+        &self,
+        domain: &str,
+        provider_id: Option<i64>,
+        renewal_id: Option<i64>,
+    ) -> Result<(), Box<dyn Error>> {
         let domain = certificate_domain(domain).ok_or("Invalid certificate domain")?;
         tracing::info!("🔐 Requesting certificate for {} via Certbot", domain);
 
@@ -178,7 +192,18 @@ impl AcmeManager {
         }
 
         // 5. Copy certificates to our local data directory
-        let local_cert_dir = Path::new("data/certs");
+        let _cert_changes = self.state.cert_changes.lock().await;
+        if let Some(id) = renewal_id {
+            if !db::get_cert(&self.db_pool, &domain)
+                .await?
+                .is_some_and(|cert| cert.id == id)
+            {
+                return Ok(());
+            }
+        }
+
+        let mut cache = self.state.cert_cache.write().await;
+        let local_cert_dir = &self.state.cert_dir;
         if !fs::try_exists(local_cert_dir).await.unwrap_or(false) {
             fs::create_dir_all(local_cert_dir).await?;
         }
@@ -188,6 +213,7 @@ impl AcmeManager {
 
         fs::copy(&privkey_path, &local_key_path).await?;
         fs::copy(&fullchain_path, &local_cert_path).await?;
+        cache.remove(&domain);
 
         tracing::info!("💾 Certificates copied to {:?}", local_cert_dir);
 

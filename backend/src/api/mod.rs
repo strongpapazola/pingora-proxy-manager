@@ -5,11 +5,12 @@ use crate::db::DbPool;
 use crate::state::AppState;
 use crate::stream_manager::StreamManager;
 use axum::{
-    routing::{delete, get, post, put},
+    routing::{delete, get, patch, post, put},
     Router,
 };
 use metrics_exporter_prometheus::PrometheusHandle;
 use std::sync::Arc;
+use tokio::sync::Mutex;
 use tower_http::{
     cors::CorsLayer,
     services::{ServeDir, ServeFile},
@@ -30,6 +31,7 @@ pub struct ApiState {
     pub db_pool: DbPool,
     pub prometheus_handle: PrometheusHandle,
     pub stream_manager: Arc<StreamManager>,
+    config_reload: Arc<Mutex<()>>,
 }
 
 pub fn router(
@@ -43,6 +45,7 @@ pub fn router(
         db_pool,
         prometheus_handle,
         stream_manager,
+        config_reload: Arc::new(Mutex::new(())),
     };
 
     let serve_dir = ServeDir::new("static").not_found_service(ServeFile::new("static/index.html"));
@@ -52,6 +55,7 @@ pub fn router(
         // Hosts
         .route("/hosts", get(list_hosts).post(add_host))
         .route("/hosts/{domain}", delete(delete_host_handler))
+        .route("/hosts/{domain}/status", patch(update_host_status))
         .route(
             "/hosts/{domain}/locations",
             post(add_location).delete(delete_location_handler),
@@ -66,6 +70,7 @@ pub fn router(
         )
         // Certs
         .route("/certs", get(list_certs).post(request_cert))
+        .route("/certs/{id}", delete(delete_cert_handler))
         .route("/certs/upload", post(upload_cert))
         // Stats & Logs
         .route("/stats/realtime", get(get_realtime_stats))
@@ -127,6 +132,7 @@ pub fn router(
 
 // Shared helper function used by handlers
 pub(crate) async fn sync_state(state: &ApiState) {
+    let _reload = state.config_reload.lock().await;
     match crate::config::loader::ConfigLoader::load_from_db(&state.db_pool).await {
         Ok(config) => {
             state.app_state.update_config(config);
@@ -135,5 +141,210 @@ pub(crate) async fn sync_state(state: &ApiState) {
         Err(e) => {
             tracing::error!("❌ Failed to sync state from DB: {}", e);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::http::{header::AUTHORIZATION, HeaderValue, StatusCode};
+    use axum_test::TestServer;
+    use metrics_exporter_prometheus::PrometheusBuilder;
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn host_controls_preserve_config_and_apply_selected_certificate() {
+        let pool = crate::db::init_db("sqlite::memory:").await.unwrap();
+        let wildcard = "*.example.test";
+        let domain = "proxy.example.test";
+        crate::db::upsert_cert(&pool, wildcard, i64::MAX, None)
+            .await
+            .unwrap();
+        crate::db::upsert_cert(&pool, domain, i64::MAX, None)
+            .await
+            .unwrap();
+        let wildcard_id = crate::db::get_cert(&pool, wildcard)
+            .await
+            .unwrap()
+            .unwrap()
+            .id;
+        let temp = tempfile::tempdir().unwrap();
+        let mut state = AppState::new();
+        state.cert_dir = temp.path().to_path_buf();
+        let state = Arc::new(state);
+        for name in [wildcard, domain] {
+            for ext in ["crt", "key"] {
+                std::fs::write(temp.path().join(format!("{name}.{ext}")), b"test fixture").unwrap();
+            }
+        }
+        let streams = Arc::new(StreamManager::new(pool.clone()));
+        let metrics = PrometheusBuilder::new().build_recorder().handle();
+        let mut server = TestServer::new(router(state.clone(), pool, metrics, streams)).unwrap();
+        let token = crate::auth::create_jwt("operator", 1, "operator").unwrap();
+        server.add_header(
+            AUTHORIZATION,
+            HeaderValue::from_str(&format!("Bearer {token}")).unwrap(),
+        );
+
+        let target = "localhost:8080";
+        let hosts_path = "/api/hosts";
+        let status_path = "/api/hosts/proxy.example.test/status";
+        let alias = "alias.example.test";
+        let mut payload = json!({
+            "domain": domain,
+            "target": target,
+            "certificate_domain": wildcard,
+            "aliases": [alias],
+            "hsts_enabled": true,
+            "hsts_subdomains": true
+        });
+        server
+            .post(hosts_path)
+            .json(&payload)
+            .await
+            .assert_status(StatusCode::CREATED);
+        assert_eq!(
+            state
+                .config
+                .load()
+                .route(domain)
+                .unwrap()
+                .1
+                .certificate_domain
+                .as_deref()
+                .unwrap(),
+            wildcard
+        );
+        let cert_path = format!("/api/certs/{wildcard_id}");
+        assert_eq!(state.get_host_config(alias).unwrap().targets, vec![target]);
+        server
+            .post(hosts_path)
+            .json(&json!({"domain": alias, "target": target}))
+            .await
+            .assert_status(StatusCode::CONFLICT);
+        let find_usage = |certs: Vec<serde_json::Value>, domain: &str| {
+            certs
+                .into_iter()
+                .find(|cert| cert["domain"] == domain)
+                .unwrap()["used_by"]
+                .clone()
+        };
+        assert_eq!(
+            find_usage(server.get("/api/certs").await.json(), wildcard),
+            json!([domain])
+        );
+        assert_eq!(
+            find_usage(server.get("/api/certs").await.json(), domain),
+            json!([])
+        );
+        server
+            .delete(&cert_path)
+            .await
+            .assert_status(StatusCode::CONFLICT);
+
+        server
+            .patch(status_path)
+            .json(&json!({"enabled": false}))
+            .await
+            .assert_status(StatusCode::NO_CONTENT);
+        assert!(state.get_host_config(domain).is_none());
+        payload
+            .as_object_mut()
+            .unwrap()
+            .remove("certificate_domain");
+        payload.as_object_mut().unwrap().remove("aliases");
+        payload.as_object_mut().unwrap().remove("hsts_enabled");
+        payload.as_object_mut().unwrap().remove("hsts_subdomains");
+        server
+            .post(hosts_path)
+            .json(&payload)
+            .await
+            .assert_status(StatusCode::CREATED);
+        let hosts: Vec<serde_json::Value> = server.get(hosts_path).await.json();
+        assert_eq!(hosts[0]["enabled"], false);
+        assert_eq!(hosts[0]["certificate_domain"], wildcard);
+        assert_eq!(hosts[0]["target"], target);
+        assert_eq!(hosts[0]["aliases"], json!([alias]));
+        assert_eq!(hosts[0]["hsts_enabled"], true);
+        assert_eq!(hosts[0]["hsts_subdomains"], true);
+
+        server
+            .patch(status_path)
+            .json(&json!({"enabled": true}))
+            .await
+            .assert_status(StatusCode::NO_CONTENT);
+        assert_eq!(state.get_host_config(domain).unwrap().targets, vec![target]);
+        payload["certificate_domain"] = json!("*.other.test");
+        server
+            .post(hosts_path)
+            .json(&payload)
+            .await
+            .assert_status(StatusCode::BAD_REQUEST);
+        assert_eq!(
+            state
+                .config
+                .load()
+                .route(domain)
+                .unwrap()
+                .1
+                .certificate_domain
+                .as_deref()
+                .unwrap(),
+            wildcard
+        );
+
+        payload["certificate_domain"] = json!(null);
+        server
+            .post(hosts_path)
+            .json(&payload)
+            .await
+            .assert_status(StatusCode::CREATED);
+        assert!(state
+            .config
+            .load()
+            .route(domain)
+            .unwrap()
+            .1
+            .certificate_domain
+            .is_none());
+        assert_eq!(
+            find_usage(server.get("/api/certs").await.json(), wildcard),
+            json!([domain])
+        );
+        payload["aliases"] = json!([]);
+        server
+            .post(hosts_path)
+            .json(&payload)
+            .await
+            .assert_status(StatusCode::CREATED);
+        assert_eq!(
+            find_usage(server.get("/api/certs").await.json(), domain),
+            json!([domain])
+        );
+        assert_eq!(
+            find_usage(server.get("/api/certs").await.json(), wildcard),
+            json!([])
+        );
+
+        std::fs::remove_file(temp.path().join(format!("{domain}.crt"))).unwrap();
+        assert_eq!(
+            find_usage(server.get("/api/certs").await.json(), wildcard),
+            json!([domain])
+        );
+        server
+            .delete(&cert_path)
+            .await
+            .assert_status(StatusCode::CONFLICT);
+        std::fs::write(temp.path().join(format!("{domain}.crt")), b"test fixture").unwrap();
+        server
+            .delete(&cert_path)
+            .await
+            .assert_status(StatusCode::NO_CONTENT);
+        assert!(!temp.path().join(format!("{wildcard}.crt")).exists());
+        assert!(!temp.path().join(format!("{wildcard}.key")).exists());
+        server
+            .delete(&cert_path)
+            .await
+            .assert_status(StatusCode::NOT_FOUND);
     }
 }

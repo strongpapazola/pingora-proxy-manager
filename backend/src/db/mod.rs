@@ -244,6 +244,43 @@ pub async fn init_db(db_url: &str) -> Result<DbPool, Box<dyn Error>> {
         .execute(&pool)
         .await;
 
+    let mut migration = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let host_columns: Vec<String> =
+        sqlx::query_scalar("SELECT name FROM pragma_table_info('hosts')")
+            .fetch_all(&mut *migration)
+            .await?;
+    if !host_columns.iter().any(|name| name == "enabled") {
+        sqlx::query("ALTER TABLE hosts ADD COLUMN enabled BOOLEAN NOT NULL DEFAULT 1")
+            .execute(&mut *migration)
+            .await?;
+    }
+    if !host_columns.iter().any(|name| name == "certificate_domain") {
+        sqlx::query(
+            "ALTER TABLE hosts ADD COLUMN certificate_domain TEXT REFERENCES certs(domain) ON DELETE SET NULL",
+        )
+        .execute(&mut *migration)
+        .await?;
+    }
+    for (name, statement) in [
+        (
+            "aliases",
+            "ALTER TABLE hosts ADD COLUMN aliases TEXT NOT NULL DEFAULT '[]'",
+        ),
+        (
+            "hsts_enabled",
+            "ALTER TABLE hosts ADD COLUMN hsts_enabled BOOLEAN NOT NULL DEFAULT 0",
+        ),
+        (
+            "hsts_subdomains",
+            "ALTER TABLE hosts ADD COLUMN hsts_subdomains BOOLEAN NOT NULL DEFAULT 0",
+        ),
+    ] {
+        if !host_columns.iter().any(|column| column == name) {
+            sqlx::query(statement).execute(&mut *migration).await?;
+        }
+    }
+    migration.commit().await?;
+
     // 사용자 테이블 생성 (로그인용) - role 추가
     sqlx::query(
         r#"

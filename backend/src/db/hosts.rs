@@ -1,9 +1,15 @@
 use super::DbPool;
+use sqlx::types::Json;
 
 #[derive(sqlx::FromRow, Debug, Clone)]
 pub struct HostRow {
     pub id: i64,
     pub domain: String,
+    pub enabled: bool,
+    pub aliases: Json<Vec<String>>,
+    pub hsts_enabled: bool,
+    pub hsts_subdomains: bool,
+    pub certificate_domain: Option<String>,
     pub target: String,
     pub scheme: String,
     pub ssl_forced: bool,
@@ -45,6 +51,10 @@ pub struct HeaderRow {
 
 pub struct UpsertHostParams<'a> {
     pub domain: &'a str,
+    pub aliases: &'a [String],
+    pub hsts_enabled: bool,
+    pub hsts_subdomains: bool,
+    pub certificate_domain: Option<Option<&'a str>>,
     pub target: &'a str,
     pub scheme: &'a str,
     pub ssl_forced: bool,
@@ -209,8 +219,8 @@ pub async fn delete_header(pool: &DbPool, id: i64) -> Result<(), sqlx::Error> {
 pub async fn upsert_host(pool: &DbPool, params: UpsertHostParams<'_>) -> Result<(), sqlx::Error> {
     sqlx::query(
         r#"
-        INSERT INTO hosts (domain, target, scheme, ssl_forced, verify_ssl, upstream_sni, connection_timeout_ms, read_timeout_ms, write_timeout_ms, max_request_body_bytes, redirect_to, redirect_status, access_list_id)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO hosts (domain, target, scheme, ssl_forced, verify_ssl, upstream_sni, connection_timeout_ms, read_timeout_ms, write_timeout_ms, max_request_body_bytes, redirect_to, redirect_status, access_list_id, certificate_domain, aliases, hsts_enabled, hsts_subdomains)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(domain) DO UPDATE SET 
             target = excluded.target, 
             scheme = excluded.scheme,
@@ -223,7 +233,11 @@ pub async fn upsert_host(pool: &DbPool, params: UpsertHostParams<'_>) -> Result<
             max_request_body_bytes = excluded.max_request_body_bytes,
             redirect_to = excluded.redirect_to,
             redirect_status = excluded.redirect_status,
-            access_list_id = excluded.access_list_id
+            access_list_id = excluded.access_list_id,
+            aliases = excluded.aliases,
+            hsts_enabled = excluded.hsts_enabled,
+            hsts_subdomains = excluded.hsts_subdomains,
+            certificate_domain = CASE WHEN ? THEN excluded.certificate_domain ELSE hosts.certificate_domain END
         "#,
     )
     .bind(params.domain)
@@ -239,9 +253,27 @@ pub async fn upsert_host(pool: &DbPool, params: UpsertHostParams<'_>) -> Result<
     .bind(params.redirect_to)
     .bind(params.redirect_status)
     .bind(params.access_list_id)
+    .bind(params.certificate_domain.flatten())
+    .bind(Json(params.aliases))
+    .bind(params.hsts_enabled)
+    .bind(params.hsts_subdomains)
+    .bind(params.certificate_domain.is_some())
     .execute(pool)
     .await?;
     Ok(())
+}
+
+pub async fn set_host_enabled(
+    pool: &DbPool,
+    domain: &str,
+    enabled: bool,
+) -> Result<bool, sqlx::Error> {
+    let result = sqlx::query("UPDATE hosts SET enabled = ? WHERE domain = ?")
+        .bind(enabled)
+        .bind(domain)
+        .execute(pool)
+        .await?;
+    Ok(result.rows_affected() != 0)
 }
 
 /// Deletes a host by its domain name.

@@ -1,4 +1,4 @@
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 #[derive(Deserialize)]
 pub struct LoginReq {
@@ -14,6 +14,11 @@ pub struct LoginRes {
 #[derive(Deserialize)]
 pub struct CreateHostReq {
     pub domain: String,
+    pub aliases: Option<Vec<String>>,
+    pub hsts_enabled: Option<bool>,
+    pub hsts_subdomains: Option<bool>,
+    #[serde(default, deserialize_with = "present_certificate_domain")]
+    pub certificate_domain: Option<Option<String>>,
     pub target: String,
     pub scheme: Option<String>,
     pub ssl_forced: Option<bool>,
@@ -26,6 +31,19 @@ pub struct CreateHostReq {
     pub redirect_to: Option<String>,
     pub redirect_status: Option<i64>,
     pub access_list_id: Option<i64>,
+}
+
+fn present_certificate_domain<'de, D>(deserializer: D) -> Result<Option<Option<String>>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    // Omission preserves the saved selection. An explicit null restores automatic selection.
+    Option::<String>::deserialize(deserializer).map(Some)
+}
+
+#[derive(Deserialize)]
+pub struct UpdateHostStatusReq {
+    pub enabled: bool,
 }
 
 #[derive(Deserialize)]
@@ -64,6 +82,11 @@ pub struct LocationRes {
 #[derive(Serialize)]
 pub struct HostRes {
     pub domain: String,
+    pub enabled: bool,
+    pub aliases: Vec<String>,
+    pub hsts_enabled: bool,
+    pub hsts_subdomains: bool,
+    pub certificate_domain: Option<String>,
     pub target: String,
     pub scheme: String,
     pub ssl_forced: bool,
@@ -92,6 +115,7 @@ pub struct CertRes {
     pub id: i64,
     pub domain: String,
     pub expires_at: i64,
+    pub used_by: Vec<String>,
 }
 
 #[derive(Serialize)]
