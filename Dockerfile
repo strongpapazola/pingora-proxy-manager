@@ -24,7 +24,7 @@ COPY --from=planner /app/recipe.json recipe.json
 RUN cargo chef cook --release --recipe-path recipe.json
 # Build application
 COPY . .
-RUN cargo build --release --bin backend
+RUN cargo build --locked --release --bin backend
 
 # === Stage 5: Final Runtime ===
 FROM debian:bookworm-slim
