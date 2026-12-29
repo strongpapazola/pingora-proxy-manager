@@ -27,15 +27,13 @@ export function useRealtimeStats() {
 }
 
 export function useHistoryStats() {
-  return useQuery<HistoryStat[]>({
+  return useQuery({
     queryKey: ["stats", "history"],
-    queryFn: async () => {
-      const data = await api.request("/stats/history?hours=24");
-      return data.map((d: any) => ({
-        ...d,
-        time: new Date(d.timestamp * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-      }));
-    },
+    queryFn: (): Promise<HistoryStat[]> => api.request("/stats/history?hours=24"),
+    select: (data) => data.map((stat) => ({
+      ...stat,
+      time: new Date(stat.timestamp * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+    })),
     refetchInterval: 60000,
   });
 }

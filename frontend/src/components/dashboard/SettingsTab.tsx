@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useCallback } from "react";
 import { useTranslation } from "react-i18next";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -6,26 +6,33 @@ import { Textarea } from "@/components/ui/textarea";
 import { toast } from "sonner";
 import { RefreshCw, Save } from "lucide-react";
 import { api } from "@/lib/api";
+import i18n from "@/i18n";
 
 export function SettingsTab() {
   const { t } = useTranslation();
   const [html, setHtml] = useState("");
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
 
-  useEffect(() => {
-    fetchErrorPage();
+  const fetchErrorPage = useCallback(async (signal?: AbortSignal) => {
+    try {
+      const content = await api.request("/settings/error-page", { signal });
+      if (!signal?.aborted) setHtml(content || "");
+    } catch {
+      if (!signal?.aborted) toast.error(i18n.t("settings.loadError"));
+    } finally {
+      if (!signal?.aborted) setLoading(false);
+    }
   }, []);
 
-  const fetchErrorPage = async () => {
+  useEffect(() => {
+    const controller = new AbortController();
+    void fetchErrorPage(controller.signal);
+    return () => controller.abort();
+  }, [fetchErrorPage]);
+
+  const handleReset = () => {
     setLoading(true);
-    try {
-      const content = await api.request("/settings/error-page");
-      setHtml(content || "");
-    } catch {
-      toast.error(t('settings.loadError'));
-    } finally {
-      setLoading(false);
-    }
+    void fetchErrorPage();
   };
 
   const handleSave = async () => {
@@ -56,12 +63,13 @@ export function SettingsTab() {
           <div className="grid gap-4">
             <Textarea 
               className="font-mono min-h-[400px]" 
-              value={html} 
+              value={html}
+              disabled={loading}
               onChange={(e: React.ChangeEvent<HTMLTextAreaElement>) => setHtml(e.target.value)} 
               placeholder="<html>...</html>"
             />
             <div className="flex justify-end gap-2">
-              <Button variant="outline" onClick={fetchErrorPage} disabled={loading}>
+              <Button variant="outline" onClick={handleReset} disabled={loading}>
                 <RefreshCw className={`mr-2 h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
                 {t('settings.reset')}
               </Button>
