@@ -11,6 +11,7 @@ permissions:
 jobs:
   docker:
     runs-on: ubuntu-latest
+    environment: main
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -32,7 +33,7 @@ jobs:
             echo "publish=true" >> "$GITHUB_OUTPUT"
           else
             echo "publish=false" >> "$GITHUB_OUTPUT"
-            echo "::notice::Set repository variable DOCKERHUB_USERNAME and secret DOCKERHUB_TOKEN to publish to Docker Hub."
+            echo "::notice::Set DOCKERHUB_USERNAME and DOCKERHUB_TOKEN in the main environment to publish to Docker Hub."
           fi
 
       - name: Login to Docker Hub
