@@ -6,6 +6,7 @@ use crate::api::{
 use crate::auth::Claims;
 use crate::db;
 use crate::error::AppError;
+use crate::tls_manager::certificate_domain;
 use axum::{
     extract::{Json, Multipart, Path as AxumPath, State},
     http::StatusCode,
@@ -23,6 +24,9 @@ pub async fn request_cert(
         return Err(AppError::Forbidden("Insufficient permissions".to_string()));
     }
 
+    let domain = certificate_domain(&payload.domain)
+        .ok_or_else(|| AppError::BadRequest("Invalid certificate domain".to_string()))?;
+
     // 감사 로그
     let _ = db::insert_audit_log(
         &state.db_pool,
@@ -30,10 +34,10 @@ pub async fn request_cert(
         Some(claims.user_id),
         "request",
         "certificate",
-        Some(&payload.domain),
+        Some(&domain),
         Some(&format!(
             "Requested Let's Encrypt certificate for {} (email: {}, provider: {:?})",
-            payload.domain, payload.email, payload.provider_id
+            domain, payload.email, payload.provider_id
         )),
         None,
     )
@@ -46,10 +50,10 @@ pub async fn request_cert(
     );
     tokio::spawn(async move {
         if let Err(e) = manager
-            .request_certificate(&payload.domain, payload.provider_id)
+            .request_certificate(&domain, payload.provider_id)
             .await
         {
-            tracing::error!("❌ Failed to issue cert for {}: {}", payload.domain, e);
+            tracing::error!("❌ Failed to issue cert for {}: {}", domain, e);
         }
     });
     Ok(StatusCode::ACCEPTED)
@@ -107,6 +111,8 @@ pub async fn upload_cert(
     }
 
     if let (Some(d), Some(c), Some(k)) = (domain, cert_data, key_data) {
+        let d = certificate_domain(&d)
+            .ok_or_else(|| AppError::BadRequest("Invalid certificate domain".to_string()))?;
         let cert_dir = Path::new("data/certs/custom");
         if !cert_dir.exists() {
             fs::create_dir_all(cert_dir)?;

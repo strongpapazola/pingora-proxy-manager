@@ -86,6 +86,20 @@ pub async fn add_host(
         return Err(AppError::Forbidden("Insufficient permissions".to_string()));
     }
 
+    if !payload
+        .target
+        .split(',')
+        .any(|target| !target.trim().is_empty())
+        && !payload
+            .redirect_to
+            .as_deref()
+            .is_some_and(|target| !target.trim().is_empty())
+    {
+        return Err(AppError::BadRequest(
+            "An upstream target or redirect URL is required".to_string(),
+        ));
+    }
+
     let scheme = payload.scheme.clone().unwrap_or_else(|| "http".to_string());
     let ssl_forced = payload.ssl_forced.unwrap_or(false);
     let verify_ssl = payload.verify_ssl.unwrap_or(true);

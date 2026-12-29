@@ -16,7 +16,7 @@ import { useTranslation } from "react-i18next";
 import { cn } from "@/lib/utils";
 
 interface EditHostDialogProps {
-  host: Host | null;
+  host: Host;
   open: boolean;
   onOpenChange: (open: boolean) => void;
 }
@@ -193,7 +193,7 @@ export function EditHostDialog({ host, open, onOpenChange }: EditHostDialogProps
   };
 
   return (
-    <Dialog key={`${host?.domain ?? "no-host"}-${open ? "open" : "closed"}`} open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-w-4xl max-h-[90vh] overflow-y-auto">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2 text-xl">

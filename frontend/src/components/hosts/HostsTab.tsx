@@ -83,11 +83,14 @@ export function HostsTab() {
           />
        </CardContent>
 
-       <EditHostDialog 
-         host={editingHost} 
-         open={isEditOpen} 
-         onOpenChange={setIsEditOpen} 
-       />
+      {isEditOpen && editingHost && (
+        <EditHostDialog
+          key={editingHost.domain}
+          host={editingHost}
+          open={isEditOpen}
+          onOpenChange={setIsEditOpen}
+        />
+      )}
 
        <IssueCertDialog
          domain={certDomain}

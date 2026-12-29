@@ -1,12 +1,12 @@
 use crate::db::{self, DbPool};
 use crate::state::AppState;
+use crate::tls_manager::certificate_domain;
 use std::error::Error;
-use std::os::unix::fs::PermissionsExt;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::fs;
-use tokio::process::Command; // Import for setting file permissions
+use tokio::process::Command;
 
 pub const HTTP01_WEBROOT: &str = "data/acme-challenge";
 pub const HTTP01_CHALLENGE_PREFIX: &str = "/.well-known/acme-challenge/";
@@ -51,6 +51,7 @@ impl AcmeManager {
         domain: &str,
         provider_id: Option<i64>,
     ) -> Result<(), Box<dyn Error>> {
+        let domain = certificate_domain(domain).ok_or("Invalid certificate domain")?;
         tracing::info!("🔐 Requesting certificate for {} via Certbot", domain);
 
         let mut cmd = Command::new("certbot");
@@ -58,14 +59,14 @@ impl AcmeManager {
         // Common Certbot arguments
         cmd.arg("certonly")
             .arg("-d")
-            .arg(domain)
+            .arg(&domain)
             .arg("--email")
             .arg(&self.contact_email)
             .arg("--agree-tos")
             .arg("--non-interactive");
 
-        // Temp file path holder for credentials, to ensure it's deleted
-        let mut credentials_file_path: Option<String> = None;
+        // Keep the private file alive until Certbot exits.
+        let mut credentials_file = None;
 
         if let Some(pid) = provider_id {
             // --- DNS-01 Challenge ---
@@ -79,49 +80,39 @@ impl AcmeManager {
                 provider.provider_type
             );
 
-            // Create temporary credentials file
-            let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
-            let temp_path = format!("/tmp/dns-creds-{}-{}.ini", provider.provider_type, now);
-
-            // Write credentials to file
-            fs::write(&temp_path, provider.credentials.trim()).await?;
-
-            // Set permissions to 600 (required by Certbot DNS plugins)
-            let mut perms = fs::metadata(&temp_path).await?.permissions();
-            perms.set_mode(0o600);
-            fs::set_permissions(&temp_path, perms).await?;
-
-            credentials_file_path = Some(temp_path.clone());
+            let mut file = tempfile::NamedTempFile::new()?;
+            file.write_all(provider.credentials.trim().as_bytes())?;
+            let temp_path = file.path();
 
             // Add provider-specific arguments
             match provider.provider_type.as_str() {
                 "cloudflare" => {
                     cmd.arg("--dns-cloudflare")
                         .arg("--dns-cloudflare-credentials")
-                        .arg(&temp_path)
+                        .arg(temp_path)
                         .arg("--dns-cloudflare-propagation-seconds")
                         .arg("30");
                 }
                 "route53" => {
                     cmd.arg("--dns-route53")
-                        .env("AWS_SHARED_CREDENTIALS_FILE", &temp_path); // Use env var for Route53
+                        .env("AWS_SHARED_CREDENTIALS_FILE", temp_path); // Use env var for Route53
                     tracing::warn!("⚠️ Route53: AWS credentials loaded from temp file via environment variable. Ensure file content is in AWS credentials format.");
                 }
                 "digitalocean" => {
                     cmd.arg("--dns-digitalocean")
                         .arg("--dns-digitalocean-credentials")
-                        .arg(&temp_path);
+                        .arg(temp_path);
                 }
                 "google" => {
                     cmd.arg("--dns-google")
                         .arg("--dns-google-credentials")
-                        .arg(&temp_path);
+                        .arg(temp_path);
                 }
                 "hetzner" => {
                     cmd.arg("--authenticator")
                         .arg("dns-hetzner")
                         .arg("--dns-hetzner-credentials")
-                        .arg(&temp_path)
+                        .arg(temp_path)
                         .arg("--dns-hetzner-propagation-seconds")
                         .arg("60");
                 }
@@ -131,6 +122,7 @@ impl AcmeManager {
                     );
                 }
             }
+            credentials_file = Some(file);
         } else {
             // --- HTTP-01 Challenge ---
             tracing::info!("👉 Using HTTP-01 (Webroot)");
@@ -146,10 +138,7 @@ impl AcmeManager {
         // Capture output (async)
         let output = cmd.output().await?;
 
-        // 3. Cleanup Credentials File
-        if let Some(path) = credentials_file_path {
-            let _ = fs::remove_file(path).await; // Ignore deletion errors
-        }
+        drop(credentials_file);
 
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
@@ -161,7 +150,7 @@ impl AcmeManager {
 
         // 4. Locate and Copy Certificates
         let clean_domain = domain.replace("*.", "");
-        let cert_base_path_exact = Path::new("/etc/letsencrypt/live").join(domain);
+        let cert_base_path_exact = Path::new("/etc/letsencrypt/live").join(&domain);
         let cert_base_path_wildcard = Path::new("/etc/letsencrypt/live").join(&clean_domain);
 
         let cert_base_path = if fs::try_exists(&cert_base_path_exact).await.unwrap_or(false) {
@@ -207,7 +196,7 @@ impl AcmeManager {
         if let Ok((_, pem)) = x509_parser::pem::parse_x509_pem(&cert_content) {
             if let Ok(cert) = pem.parse_x509() {
                 let expires_at = cert.validity().not_after.timestamp();
-                db::upsert_cert(&self.db_pool, domain, expires_at, provider_id).await?;
+                db::upsert_cert(&self.db_pool, &domain, expires_at, provider_id).await?;
                 tracing::info!("📅 Certificate expiration updated in DB: {}", expires_at);
             }
         }

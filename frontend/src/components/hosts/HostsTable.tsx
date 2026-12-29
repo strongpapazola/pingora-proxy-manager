@@ -31,7 +31,10 @@ export function HostsTable({ hosts, certs, canManageHosts, onEdit, onIssueCert, 
       </TableHeader>
       <TableBody>
         {hosts.map(host => {
-          const cert = certs.find(c => c.domain === host.domain);
+          const firstDot = host.domain.indexOf(".");
+          const wildcard = firstDot === -1 ? null : `*${host.domain.slice(firstDot)}`;
+          const cert = certs.find(c => c.domain === host.domain) ??
+            certs.find(c => c.domain === wildcard);
           let sslColor = "text-slate-400"; // Default: No cert
           let sslTitle = "No SSL Certificate";
 

@@ -31,6 +31,43 @@ struct CertKeyPair {
     key_pem: Vec<u8>,
 }
 
+impl CertKeyPair {
+    fn install(&self, ssl: &mut SslRef) -> Result<(), Box<dyn std::error::Error>> {
+        let mut certificates = X509::stack_from_pem(&self.cert_pem)?.into_iter();
+        let leaf = certificates.next().ok_or("Certificate bundle is empty")?;
+        let key = PKey::private_key_from_pem(&self.key_pem)?;
+        if !leaf.public_key()?.public_eq(&key) {
+            return Err("Certificate and private key do not match".into());
+        }
+
+        ssl.set_certificate(&leaf)?;
+        ssl.set_private_key(&key)?;
+        for certificate in certificates {
+            ssl.add_chain_cert(certificate)?;
+        }
+        Ok(())
+    }
+}
+
+pub(crate) fn certificate_domain(name: &str) -> Option<String> {
+    let name = name.strip_suffix('.').unwrap_or(name);
+    let domain = name.strip_prefix("*.").unwrap_or(name);
+    if domain.len() > 253
+        || !domain.split('.').all(|label| {
+            !label.is_empty()
+                && label.len() <= 63
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+        })
+    {
+        return None;
+    }
+    Some(name.to_ascii_lowercase())
+}
+
 /// 디폴트 인증서가 존재하는지 확인하고, 없으면 새로 생성합니다.
 fn ensure_default_cert(cert_path: &str, key_path: &str) -> Result<(), Box<dyn std::error::Error>> {
     let cert_path = Path::new(cert_path);
@@ -128,14 +165,16 @@ impl DynamicCertManager {
             if let Some(ext) = path.extension() {
                 if ext == "crt" {
                     if let Some(stem) = path.file_stem() {
-                        let domain = stem.to_string_lossy().to_string();
+                        let Some(domain) = stem.to_str().and_then(certificate_domain) else {
+                            continue;
+                        };
 
                         // default 인증서는 스킵
                         if domain == "default" {
                             continue;
                         }
 
-                        let key_path = cert_path.join(format!("{}.key", domain));
+                        let key_path = path.with_extension("key");
 
                         if key_path.exists() {
                             match (fs::read(&path), fs::read(&key_path)) {
@@ -266,35 +305,18 @@ impl TlsAccept for DynamicCertManager {
         // 1. SNI에서 도메인 이름 추출
         let sni = ssl
             .servername(NameType::HOST_NAME)
-            .unwrap_or("default")
-            .to_string();
+            .filter(|name| !name.starts_with('*'))
+            .and_then(certificate_domain);
 
-        tracing::debug!("🔍 TLS SNI callback for: {}", sni);
+        tracing::debug!(?sni, "TLS SNI callback");
 
         // 2. 도메인에 맞는 인증서 가져오기
-        let pair = self.get_cert_for_domain(&sni).await;
-
-        // 3. X509 인증서와 키 파싱 및 적용
-        match openssl::x509::X509::from_pem(&pair.cert_pem) {
-            Ok(cert) => {
-                if let Err(e) = ssl.set_certificate(&cert) {
-                    tracing::error!("❌ Failed to set certificate for {}: {}", sni, e);
-                }
-            }
-            Err(e) => {
-                tracing::error!("❌ Failed to parse certificate for {}: {}", sni, e);
-            }
-        }
-
-        match openssl::pkey::PKey::private_key_from_pem(&pair.key_pem) {
-            Ok(key) => {
-                if let Err(e) = ssl.set_private_key(&key) {
-                    tracing::error!("❌ Failed to set private key for {}: {}", sni, e);
-                }
-            }
-            Err(e) => {
-                tracing::error!("❌ Failed to parse private key for {}: {}", sni, e);
-            }
+        let pair = match sni.as_deref() {
+            Some(domain) => self.get_cert_for_domain(domain).await,
+            None => self.default_cert.clone(),
+        };
+        if let Err(error) = pair.install(ssl) {
+            tracing::error!(?sni, %error, "Failed to install TLS certificate");
         }
     }
 }
@@ -322,5 +344,106 @@ impl Clone for SharedCertManager {
 impl TlsAccept for SharedCertManager {
     async fn certificate_callback(&self, ssl: &mut SslRef) {
         self.0.certificate_callback(ssl).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use openssl::pkey::Private;
+    use openssl::ssl::{Ssl, SslConnector, SslContextBuilder, SslMethod};
+    use openssl::x509::{extension::BasicConstraints, X509Name};
+    use std::os::unix::net::UnixStream;
+    use std::time::Duration;
+
+    fn issue(
+        name: &str,
+        serial: u32,
+        issuer: Option<(&X509, &PKey<Private>)>,
+        ca: bool,
+    ) -> (X509, PKey<Private>) {
+        let key = PKey::from_rsa(Rsa::generate(2048).unwrap()).unwrap();
+        let mut subject = X509Name::builder().unwrap();
+        subject.append_entry_by_text("CN", name).unwrap();
+        let subject = subject.build();
+        let mut certificate = X509::builder().unwrap();
+        certificate.set_version(2).unwrap();
+        let serial = openssl::bn::BigNum::from_u32(serial).unwrap();
+        certificate
+            .set_serial_number(&serial.to_asn1_integer().unwrap())
+            .unwrap();
+        certificate.set_subject_name(&subject).unwrap();
+        certificate
+            .set_issuer_name(issuer.map_or(subject.as_ref(), |(cert, _)| cert.subject_name()))
+            .unwrap();
+        certificate.set_pubkey(&key).unwrap();
+        certificate
+            .set_not_before(&Asn1Time::days_from_now(0).unwrap())
+            .unwrap();
+        certificate
+            .set_not_after(&Asn1Time::days_from_now(1).unwrap())
+            .unwrap();
+        if ca {
+            certificate
+                .append_extension(BasicConstraints::new().critical().ca().build().unwrap())
+                .unwrap();
+        }
+        certificate
+            .sign(issuer.map_or(&key, |(_, key)| key), MessageDigest::sha256())
+            .unwrap();
+        (certificate.build(), key)
+    }
+
+    #[test]
+    fn dynamic_tls_sends_intermediate_to_client() {
+        let domain = "proxy.example.test";
+        let (root, root_key) = issue("Test Root", 1, None, true);
+        let (intermediate, intermediate_key) =
+            issue("Test Issuer", 2, Some((&root, &root_key)), true);
+        let (leaf, key) = issue(domain, 3, Some((&intermediate, &intermediate_key)), false);
+        let mut cert_pem = leaf.to_pem().unwrap();
+        cert_pem.extend(intermediate.to_pem().unwrap());
+        let pair = CertKeyPair {
+            cert_pem,
+            key_pem: key.private_key_to_pem_pkcs8().unwrap(),
+        };
+        let context = SslContextBuilder::new(SslMethod::tls_server())
+            .unwrap()
+            .build();
+        let mut tls = Ssl::new(&context).unwrap();
+        pair.install(&mut tls).unwrap();
+        let (client, server) = UnixStream::pair().unwrap();
+        for socket in [&client, &server] {
+            socket
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            socket
+                .set_write_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+        }
+        let server = std::thread::spawn(move || {
+            tls.accept(server).unwrap();
+        });
+        let mut client_context = SslConnector::builder(SslMethod::tls_client()).unwrap();
+        client_context.cert_store_mut().add_cert(root).unwrap();
+        client_context.build().connect(domain, client).unwrap();
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn certificate_names_are_safe_filename_components() {
+        assert_eq!(
+            certificate_domain("*.Example.TEST.").as_deref(),
+            Some("*.example.test")
+        );
+        for invalid in [
+            "",
+            "folder/site.test",
+            "site..test",
+            "-site.test",
+            "site.*.test",
+        ] {
+            assert!(certificate_domain(invalid).is_none());
+        }
     }
 }
