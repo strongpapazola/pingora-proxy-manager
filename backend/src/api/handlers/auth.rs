@@ -22,11 +22,13 @@ pub async fn login_handler(
         // 로그인 감사 로그
         let _ = db::insert_audit_log(
             &state.db_pool,
-            &payload.username,
-            Some(user.id),
+            db::AuditActor {
+                username: &payload.username,
+                user_id: Some(user.id),
+                ip_address: None,
+            },
             "login",
             "session",
-            None,
             None,
             None,
         )

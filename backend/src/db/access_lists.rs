@@ -8,7 +8,6 @@ pub struct AccessListRow {
 
 #[derive(sqlx::FromRow, Debug, Clone)]
 pub struct AccessListClientRow {
-    pub id: i64,
     pub list_id: i64,
     pub username: String,
     pub password_hash: String,
@@ -16,7 +15,6 @@ pub struct AccessListClientRow {
 
 #[derive(sqlx::FromRow, Debug, Clone)]
 pub struct AccessListIpRow {
-    pub id: i64,
     pub list_id: i64,
     pub ip_address: String,
     pub action: String, // 'allow' or 'deny'
@@ -45,9 +43,11 @@ pub async fn get_all_access_lists(pool: &DbPool) -> Result<Vec<AccessListRow>, s
 pub async fn get_access_list_clients(
     pool: &DbPool,
 ) -> Result<Vec<AccessListClientRow>, sqlx::Error> {
-    sqlx::query_as::<_, AccessListClientRow>("SELECT * FROM access_list_clients")
-        .fetch_all(pool)
-        .await
+    sqlx::query_as::<_, AccessListClientRow>(
+        "SELECT list_id, username, password_hash FROM access_list_clients",
+    )
+    .fetch_all(pool)
+    .await
 }
 
 /// Retrieves all IP restrictions for all access lists.
@@ -58,7 +58,7 @@ pub async fn get_access_list_clients(
 /// # Returns
 /// * `Result<Vec<AccessListIpRow>, sqlx::Error>` - A list of all access list IP restrictions or a database error
 pub async fn get_access_list_ips(pool: &DbPool) -> Result<Vec<AccessListIpRow>, sqlx::Error> {
-    sqlx::query_as::<_, AccessListIpRow>("SELECT * FROM access_list_ips")
+    sqlx::query_as::<_, AccessListIpRow>("SELECT list_id, ip_address, action FROM access_list_ips")
         .fetch_all(pool)
         .await
 }

@@ -98,10 +98,10 @@ pub async fn add_host(
         .target
         .split(',')
         .any(|target| !target.trim().is_empty())
-        && !payload
+        && payload
             .redirect_to
             .as_deref()
-            .is_some_and(|target| !target.trim().is_empty())
+            .is_none_or(|target| target.trim().is_empty())
     {
         return Err(AppError::BadRequest(
             "An upstream target or redirect URL is required".to_string(),
@@ -245,13 +245,11 @@ pub async fn add_host(
     );
     let _ = db::insert_audit_log(
         &state.db_pool,
-        &claims.sub,
-        Some(claims.user_id),
+        claims.audit_actor(),
         action,
         "host",
         Some(domain),
         Some(&details),
-        None,
     )
     .await;
 
@@ -275,12 +273,10 @@ pub async fn update_host_status(
     let action = if payload.enabled { "enable" } else { "disable" };
     let _ = db::insert_audit_log(
         &state.db_pool,
-        &claims.sub,
-        Some(claims.user_id),
+        claims.audit_actor(),
         action,
         "host",
         Some(&domain),
-        None,
         None,
     )
     .await;
@@ -302,13 +298,11 @@ pub async fn delete_host_handler(
 
     let _ = db::insert_audit_log(
         &state.db_pool,
-        &claims.sub,
-        Some(claims.user_id),
+        claims.audit_actor(),
         "delete",
         "host",
         Some(&domain),
         Some(&format!("Deleted host: {}", domain)),
-        None,
     )
     .await;
 
@@ -362,13 +356,11 @@ pub async fn add_location(
     );
     let _ = db::insert_audit_log(
         &state.db_pool,
-        &claims.sub,
-        Some(claims.user_id),
+        claims.audit_actor(),
         "create",
         "location",
         Some(&format!("{}:{}", domain, payload.path)),
         Some(&details),
-        None,
     )
     .await;
 
@@ -394,13 +386,11 @@ pub async fn delete_location_handler(
 
     let _ = db::insert_audit_log(
         &state.db_pool,
-        &claims.sub,
-        Some(claims.user_id),
+        claims.audit_actor(),
         "delete",
         "location",
         Some(&format!("{}:{}", domain, q.path)),
         Some(&format!("Deleted location {} from host {}", q.path, domain)),
-        None,
     )
     .await;
 
@@ -458,8 +448,7 @@ pub async fn add_header_to_host(
 
     let _ = db::insert_audit_log(
         &state.db_pool,
-        &claims.sub,
-        Some(claims.user_id),
+        claims.audit_actor(),
         "add",
         "header",
         Some(&format!("{}:{}", domain, payload.name)),
@@ -467,7 +456,6 @@ pub async fn add_header_to_host(
             "Added header '{}: {}' to host {}",
             payload.name, payload.value, domain
         )),
-        None,
     )
     .await;
 
@@ -488,8 +476,7 @@ pub async fn delete_host_header(
 
     let _ = db::insert_audit_log(
         &state.db_pool,
-        &claims.sub,
-        Some(claims.user_id),
+        claims.audit_actor(),
         "delete",
         "header",
         Some(&format!("{}:{}", domain, header_id)),
@@ -497,7 +484,6 @@ pub async fn delete_host_header(
             "Deleted header ID {} from host {}",
             header_id, domain
         )),
-        None,
     )
     .await;
 

@@ -178,9 +178,9 @@ impl AcmeManager {
 
         let _cert_changes = self.state.cert_changes.lock().await;
         if let Some(id) = renewal_id {
-            if !db::get_cert(&self.db_pool, &domain)
+            if db::get_cert(&self.db_pool, &domain)
                 .await?
-                .is_some_and(|cert| cert.id == id)
+                .is_none_or(|cert| cert.id != id)
             {
                 return Ok(());
             }

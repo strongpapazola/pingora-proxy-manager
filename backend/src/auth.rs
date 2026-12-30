@@ -1,4 +1,7 @@
-use crate::{api::ApiState, db::UserRow};
+use crate::{
+    api::ApiState,
+    db::{AuditActor, UserRow},
+};
 use axum::{
     extract::FromRequestParts,
     http::{request::Parts, StatusCode},
@@ -84,6 +87,14 @@ impl Role {
 }
 
 impl Claims {
+    pub fn audit_actor(&self) -> AuditActor<'_> {
+        AuditActor {
+            username: &self.sub,
+            user_id: Some(self.user_id),
+            ip_address: None,
+        }
+    }
+
     pub fn role(&self) -> Role {
         Role::from_str(&self.role)
     }

@@ -158,7 +158,7 @@ fn ensure_default_cert(cert_path: &str, key_path: &str) -> Result<(), Box<dyn st
     x509.set_pubkey(&pkey)?;
 
     let not_before = Asn1Time::days_from_now(0)?;
-    let not_after = Asn1Time::days_from_now(constants::cert::VALIDITY_DAYS as u32)?; // 10년 유효
+    let not_after = Asn1Time::days_from_now(constants::cert::VALIDITY_DAYS)?; // 10년 유효
     x509.set_not_before(&not_before)?;
     x509.set_not_after(&not_after)?;
 
@@ -338,10 +338,6 @@ pub struct SharedCertManager(pub Arc<DynamicCertManager>);
 impl SharedCertManager {
     pub fn new(manager: DynamicCertManager) -> Self {
         Self(Arc::new(manager))
-    }
-
-    pub fn inner(&self) -> &Arc<DynamicCertManager> {
-        &self.0
     }
 }
 

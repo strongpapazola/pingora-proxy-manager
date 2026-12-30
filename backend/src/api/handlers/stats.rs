@@ -87,13 +87,11 @@ pub async fn update_error_page(
     // 감사 로그
     let _ = db::insert_audit_log(
         &state.db_pool,
-        &claims.sub,
-        Some(claims.user_id),
+        claims.audit_actor(),
         "update",
         "settings",
         Some("error_page"),
         Some("Updated error page template"),
-        None,
     )
     .await;
 

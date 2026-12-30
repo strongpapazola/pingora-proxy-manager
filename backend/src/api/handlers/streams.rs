@@ -59,13 +59,11 @@ pub async fn add_stream(
     );
     let _ = db::insert_audit_log(
         &state.db_pool,
-        &claims.sub,
-        Some(claims.user_id),
+        claims.audit_actor(),
         "create",
         "stream",
         Some(&payload.listen_port.to_string()),
         Some(&details),
-        None,
     )
     .await;
 
@@ -96,13 +94,11 @@ pub async fn delete_stream_handler(
     // 감사 로그
     let _ = db::insert_audit_log(
         &state.db_pool,
-        &claims.sub,
-        Some(claims.user_id),
+        claims.audit_actor(),
         "delete",
         "stream",
         Some(&port.to_string()),
         Some(&format!("Deleted stream on port {}", port)),
-        None,
     )
     .await;
 

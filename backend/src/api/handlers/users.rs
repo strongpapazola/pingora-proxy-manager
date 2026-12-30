@@ -63,8 +63,7 @@ pub async fn create_user_handler(
     // 감사 로그
     let _ = db::insert_audit_log(
         &state.db_pool,
-        &claims.sub,
-        Some(claims.user_id),
+        claims.audit_actor(),
         "create",
         "user",
         Some(&user_id.to_string()),
@@ -72,7 +71,6 @@ pub async fn create_user_handler(
             "Created user: {} with role: {}",
             payload.username, role
         )),
-        None,
     )
     .await;
 
@@ -131,13 +129,11 @@ pub async fn update_user_handler(
     );
     let _ = db::insert_audit_log(
         &state.db_pool,
-        &claims.sub,
-        Some(claims.user_id),
+        claims.audit_actor(),
         "update",
         "user",
         Some(&user_id.to_string()),
         Some(&details),
-        None,
     )
     .await;
 
@@ -166,13 +162,11 @@ pub async fn delete_user_handler(
     // 감사 로그
     let _ = db::insert_audit_log(
         &state.db_pool,
-        &claims.sub,
-        Some(claims.user_id),
+        claims.audit_actor(),
         "delete",
         "user",
         Some(&user_id.to_string()),
         Some("User deleted"),
-        None,
     )
     .await;
 
@@ -226,13 +220,11 @@ pub async fn change_own_password(
     // 감사 로그
     let _ = db::insert_audit_log(
         &state.db_pool,
-        &claims.sub,
-        Some(claims.user_id),
+        claims.audit_actor(),
         "change_password",
         "user",
         Some(&claims.user_id.to_string()),
         Some("User changed their own password"),
-        None,
     )
     .await;
 

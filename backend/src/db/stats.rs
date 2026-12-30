@@ -87,29 +87,20 @@ pub async fn get_traffic_stats(
     .await
 }
 
+pub struct AuditActor<'a> {
+    pub username: &'a str,
+    pub user_id: Option<i64>,
+    pub ip_address: Option<&'a str>,
+}
+
 /// Inserts a new audit log record.
-///
-/// # Arguments
-/// * `pool` - Database connection pool
-/// * `username` - Name of the user performing the action
-/// * `user_id` - Optional ID of the user performing the action
-/// * `action` - Action performed (e.g., 'create_host')
-/// * `resource_type` - Type of resource affected (e.g., 'host')
-/// * `resource_id` - Optional ID of the affected resource
-/// * `details` - Optional details about the action
-/// * `ip_address` - Optional IP address of the user
-///
-/// # Returns
-/// * `Result<(), sqlx::Error>` - Success or a database error
 pub async fn insert_audit_log(
     pool: &DbPool,
-    username: &str,
-    user_id: Option<i64>,
+    actor: AuditActor<'_>,
     action: &str,
     resource_type: &str,
     resource_id: Option<&str>,
     details: Option<&str>,
-    ip_address: Option<&str>,
 ) -> Result<(), sqlx::Error> {
     sqlx::query(
         r#"
@@ -117,13 +108,13 @@ pub async fn insert_audit_log(
         VALUES (?, ?, ?, ?, ?, ?, ?)
         "#,
     )
-    .bind(username)
-    .bind(user_id)
+    .bind(actor.username)
+    .bind(actor.user_id)
     .bind(action)
     .bind(resource_type)
     .bind(resource_id)
     .bind(details)
-    .bind(ip_address)
+    .bind(actor.ip_address)
     .execute(pool)
     .await?;
     Ok(())

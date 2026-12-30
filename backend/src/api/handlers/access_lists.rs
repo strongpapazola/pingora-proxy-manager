@@ -88,13 +88,11 @@ pub async fn create_access_list(
     );
     let _ = db::insert_audit_log(
         &state.db_pool,
-        &claims.sub,
-        Some(claims.user_id),
+        claims.audit_actor(),
         "create",
         "access_list",
         Some(&list_id.to_string()),
         Some(&details),
-        None,
     )
     .await;
 
@@ -117,13 +115,11 @@ pub async fn delete_access_list_handler(
     // 감사 로그
     let _ = db::insert_audit_log(
         &state.db_pool,
-        &claims.sub,
-        Some(claims.user_id),
+        claims.audit_actor(),
         "delete",
         "access_list",
         Some(&id.to_string()),
         Some(&format!("Deleted access list ID {}", id)),
-        None,
     )
     .await;
 
@@ -150,8 +146,7 @@ pub async fn add_access_list_client_handler(
     // 감사 로그
     let _ = db::insert_audit_log(
         &state.db_pool,
-        &claims.sub,
-        Some(claims.user_id),
+        claims.audit_actor(),
         "add_client",
         "access_list",
         Some(&id.to_string()),
@@ -159,7 +154,6 @@ pub async fn add_access_list_client_handler(
             "Added client '{}' to access list {}",
             payload.username, id
         )),
-        None,
     )
     .await;
 
@@ -182,8 +176,7 @@ pub async fn delete_access_list_client_handler(
     // 감사 로그
     let _ = db::insert_audit_log(
         &state.db_pool,
-        &claims.sub,
-        Some(claims.user_id),
+        claims.audit_actor(),
         "remove_client",
         "access_list",
         Some(&id.to_string()),
@@ -191,7 +184,6 @@ pub async fn delete_access_list_client_handler(
             "Removed client '{}' from access list {}",
             username, id
         )),
-        None,
     )
     .await;
 
@@ -215,8 +207,7 @@ pub async fn add_access_list_ip_handler(
     // 감사 로그
     let _ = db::insert_audit_log(
         &state.db_pool,
-        &claims.sub,
-        Some(claims.user_id),
+        claims.audit_actor(),
         "add_ip",
         "access_list",
         Some(&id.to_string()),
@@ -224,7 +215,6 @@ pub async fn add_access_list_ip_handler(
             "Added IP '{}' ({}) to access list {}",
             payload.ip, payload.action, id
         )),
-        None,
     )
     .await;
 
@@ -247,13 +237,11 @@ pub async fn delete_access_list_ip_handler(
     // 감사 로그
     let _ = db::insert_audit_log(
         &state.db_pool,
-        &claims.sub,
-        Some(claims.user_id),
+        claims.audit_actor(),
         "remove_ip",
         "access_list",
         Some(&id.to_string()),
         Some(&format!("Removed IP '{}' from access list {}", ip, id)),
-        None,
     )
     .await;
 

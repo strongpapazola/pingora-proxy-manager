@@ -141,7 +141,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         continue;
                     }
                 };
-                let renewal_threshold = now + 30 * 24 * 60 * 60;
+                let renewal_threshold =
+                    now + constants::cert::RENEWAL_THRESHOLD_DAYS * 24 * 60 * 60;
 
                 match db::get_expiring_certs(&pool_for_acme, renewal_threshold).await {
                     Ok(certs) => {

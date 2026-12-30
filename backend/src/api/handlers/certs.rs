@@ -56,8 +56,7 @@ pub async fn request_cert(
     // 감사 로그
     let _ = db::insert_audit_log(
         &state.db_pool,
-        &claims.sub,
-        Some(claims.user_id),
+        claims.audit_actor(),
         "request",
         "certificate",
         Some(&domain),
@@ -65,7 +64,6 @@ pub async fn request_cert(
             "Requested Let's Encrypt certificate for {} (provider: {:?})",
             domain, payload.provider_id
         )),
-        None,
     )
     .await;
 
@@ -261,12 +259,10 @@ async fn delete_managed_certificate(
     drop(cache);
     let _ = db::insert_audit_log(
         &state.db_pool,
-        &claims.sub,
-        Some(claims.user_id),
+        claims.audit_actor(),
         "delete",
         "certificate",
         Some(&domain),
-        None,
         None,
     )
     .await;
@@ -324,13 +320,11 @@ pub async fn upload_cert(
         // 감사 로그
         let _ = db::insert_audit_log(
             &state.db_pool,
-            &claims.sub,
-            Some(claims.user_id),
+            claims.audit_actor(),
             "upload",
             "certificate",
             Some(&d),
             Some(&format!("Uploaded custom certificate for {}", d)),
-            None,
         )
         .await;
 
@@ -380,8 +374,7 @@ pub async fn create_dns_provider_handler(
     // 감사 로그
     let _ = db::insert_audit_log(
         &state.db_pool,
-        &claims.sub,
-        Some(claims.user_id),
+        claims.audit_actor(),
         "create",
         "dns_provider",
         Some(&id.to_string()),
@@ -389,7 +382,6 @@ pub async fn create_dns_provider_handler(
             "Created DNS provider: {} ({})",
             payload.name, payload.provider_type
         )),
-        None,
     )
     .await;
     Ok(StatusCode::CREATED)
@@ -425,13 +417,11 @@ pub async fn delete_dns_provider_handler(
     // 감사 로그
     let _ = db::insert_audit_log(
         &state.db_pool,
-        &claims.sub,
-        Some(claims.user_id),
+        claims.audit_actor(),
         "delete",
         "dns_provider",
         Some(&id.to_string()),
         Some("Deleted DNS provider"),
-        None,
     )
     .await;
 

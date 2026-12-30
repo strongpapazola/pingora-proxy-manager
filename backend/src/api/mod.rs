@@ -190,6 +190,38 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn login_and_host_creation_log_the_same_operator() {
+        let pool = crate::db::init_db("sqlite::memory:").await.unwrap();
+        let server = operator_server(Arc::new(AppState::new()), pool.clone()).await;
+        server
+            .post("/api/hosts")
+            .json(&json!({"domain": "audit.test", "target": "localhost:8080"}))
+            .await
+            .assert_status(StatusCode::CREATED);
+
+        let operator = crate::db::get_user_full(&pool, "operator")
+            .await
+            .unwrap()
+            .unwrap();
+        let logs = crate::db::get_audit_logs_by_user(&pool, "operator", 10)
+            .await
+            .unwrap();
+        assert_eq!(logs.len(), 2);
+        for log in &logs {
+            assert_eq!(log.user_id, Some(operator.id));
+            assert!(log.ip_address.is_none());
+        }
+        let login = logs.iter().find(|log| log.action == "login").unwrap();
+        assert_eq!(login.resource_type, "session");
+        assert!(login.resource_id.is_none());
+        assert!(login.details.is_none());
+        let host = logs.iter().find(|log| log.action == "create").unwrap();
+        assert_eq!(host.resource_type, "host");
+        assert_eq!(host.resource_id.as_deref(), Some("audit.test"));
+        assert!(host.details.as_deref().unwrap().contains("localhost:8080"));
+    }
+
+    #[tokio::test]
     async fn role_password_and_deletion_revoke_sessions_across_restarts() {
         let pool = crate::db::init_db("sqlite::memory:").await.unwrap();
         let hash = bcrypt::hash("fixture-pass", 4).unwrap();

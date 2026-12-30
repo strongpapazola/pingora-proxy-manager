@@ -41,16 +41,14 @@ impl ProxyFilter for AclFilter {
                                 } else {
                                     ip_allowed = false;
                                 }
-                            } else if rule.action == "deny" {
-                                if rule.ip == client_ip {
-                                    tracing::warn!(
-                                        "⛔ Access Denied (IP Blocked): {} -> {}",
-                                        client_ip,
-                                        ctx.host
-                                    );
-                                    let _ = session.respond_error(constants::http::FORBIDDEN).await;
-                                    return Ok(FilterResult::Handled);
-                                }
+                            } else if rule.action == "deny" && rule.ip == client_ip {
+                                tracing::warn!(
+                                    "⛔ Access Denied (IP Blocked): {} -> {}",
+                                    client_ip,
+                                    ctx.host
+                                );
+                                let _ = session.respond_error(constants::http::FORBIDDEN).await;
+                                return Ok(FilterResult::Handled);
                             }
                         }
 
@@ -72,8 +70,7 @@ impl ProxyFilter for AclFilter {
 
                         if let Some(value) = auth_header {
                             if let Ok(v_str) = value.to_str() {
-                                if v_str.starts_with("Basic ") {
-                                    let encoded = &v_str[6..];
+                                if let Some(encoded) = v_str.strip_prefix("Basic ") {
                                     if let Ok(decoded) = general_purpose::STANDARD.decode(encoded) {
                                         if let Ok(creds) = String::from_utf8(decoded) {
                                             if let Some((username, password)) =
