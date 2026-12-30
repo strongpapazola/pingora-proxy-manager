@@ -81,6 +81,7 @@ pub struct LocationRes {
 
 #[derive(Serialize)]
 pub struct HostRes {
+    pub id: i64,
     pub domain: String,
     pub enabled: bool,
     pub aliases: Vec<String>,

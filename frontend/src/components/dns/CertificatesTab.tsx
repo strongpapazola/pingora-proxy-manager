@@ -51,9 +51,10 @@ export function CertificatesTab() {
   const { t } = useTranslation();
   
   return (
-    <div className="p-4">
+    <div className="space-y-5">
+      <h1 className="page-title">{t("tabs.certificates")}</h1>
       <Tabs defaultValue="certs" className="space-y-4">
-        <TabsList>
+        <TabsList className="max-sm:grid max-sm:grid-cols-2">
           <TabsTrigger value="certs">{t('certificates.issuedCertificates')}</TabsTrigger>
           <TabsTrigger value="providers">{t('certificates.dnsProviders')}</TabsTrigger>
         </TabsList>
@@ -91,30 +92,29 @@ function IssuedCertificates() {
 
   return (
     <div className="space-y-4">
-      <div className="flex justify-between items-center">
+      <div className="flex flex-col gap-3 sm:flex-row sm:justify-between sm:items-center">
         <div>
-          <h2 className="text-lg font-semibold">{t('certificates.issuedCertificates')}</h2>
           <p className="text-sm text-muted-foreground">
             {t('certificates.issuedCertsDesc')}
           </p>
         </div>
         <Button onClick={() => setIsCreateOpen(true)}>
-          <Plus className="mr-2 h-4 w-4" /> {t('certificates.requestCertificate')}
+          <Plus className="h-4 w-4" /> {t('certificates.requestCertificate')}
         </Button>
         {isCreateOpen && (
           <IssueCertDialog domain={null} open={isCreateOpen} onOpenChange={setIsCreateOpen} />
         )}
       </div>
 
-      <div className="rounded-md border">
-        <Table>
+      <div className="min-w-0">
+        <Table className="stacked-table">
           <TableHeader>
             <TableRow>
               <TableHead>{t('certificates.domain')}</TableHead>
               <TableHead>{t('certificates.expires')}</TableHead>
               <TableHead>{t('certificates.status')}</TableHead>
               <TableHead>{t("certificates.usage")}</TableHead>
-              <TableHead className="text-right">{t("certificates.actions")}</TableHead>
+              <TableHead className="text-end">{t("certificates.actions")}</TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
@@ -136,38 +136,40 @@ function IssuedCertificates() {
                 return (
                   <TableRow key={cert.id}>
                     <TableCell className="font-medium flex items-center gap-2">
-                      <Globe className="h-4 w-4 text-blue-500" />
-                      <div className="grid gap-1">
+                      <Globe className="size-4 shrink-0 text-muted-foreground" />
+                      <div className="grid min-w-0 gap-1 font-mono text-[0.8125rem]">
                         {cert.domain.split(",").map(name => <span key={name}>{name}</span>)}
                       </div>
                     </TableCell>
-                    <TableCell>
-                      {new Date(cert.expires_at * 1000).toLocaleDateString()} 
-                      <span className="text-muted-foreground ml-2">
-                        ({daysLeft} {t('certificates.daysLeft')})
+                    <TableCell data-label={t('certificates.expires')}>
+                      <span>
+                        {new Date(cert.expires_at * 1000).toLocaleDateString()}{" "}
+                        {!isExpired && <span className="text-muted-foreground">
+                          ({daysLeft} {t('certificates.daysLeft')})
+                        </span>}
                       </span>
                     </TableCell>
-                    <TableCell>
+                    <TableCell data-label={t('certificates.status')}>
                       {isExpired ? (
-                        <span className="flex items-center text-red-500 gap-1">
+                        <span className="flex items-center text-destructive gap-1">
                           <AlertTriangle className="h-4 w-4" /> {t('certificates.expired')}
                         </span>
                       ) : isWarning ? (
-                        <span className="flex items-center text-yellow-500 gap-1">
+                        <span className="flex items-center text-warning gap-1">
                           <AlertTriangle className="h-4 w-4" /> {t('certificates.renewSoon')}
                         </span>
                       ) : (
-                        <span className="flex items-center text-green-500 gap-1">
+                        <span className="flex items-center text-success gap-1">
                           <CheckCircle className="h-4 w-4" /> {t('certificates.valid')}
                         </span>
                       )}
                     </TableCell>
-                    <TableCell>
-                      <Badge variant={inUse ? "default" : "secondary"} title={hosts.join(", ")}>
+                    <TableCell data-label={t('certificates.usage')}>
+                      <Badge className={inUse ? "bg-success/10 text-success" : "text-muted-foreground"} title={hosts.join(", ")}>
                         {inUse ? t("certificates.inUse", { count: hosts.length }) : t("certificates.notInUse")}
                       </Badge>
                     </TableCell>
-                    <TableCell className="text-right">
+                    <TableCell className="text-end">
                       <span title={inUse ? t("certificates.certificateInUse") : deleteLabel}>
                         <Button variant="ghost" size="icon" aria-label={deleteLabel}
                           onClick={() => handleDelete(cert)} disabled={inUse || isDeleting || !cert.used_by}>
@@ -238,9 +240,8 @@ function DnsProviders() {
 
   return (
     <div className="space-y-4">
-      <div className="flex justify-between items-center">
+      <div className="flex flex-col gap-3 sm:flex-row sm:justify-between sm:items-center">
         <div>
-          <h2 className="text-lg font-semibold">{t('certificates.dnsProviders')}</h2>
           <p className="text-sm text-muted-foreground">
             {t('certificates.dnsProvidersDesc')}
           </p>
@@ -248,10 +249,10 @@ function DnsProviders() {
         <Dialog open={isCreateOpen} onOpenChange={setIsCreateOpen}>
           <DialogTrigger asChild>
             <Button variant="outline">
-              <Plus className="mr-2 h-4 w-4" /> {t('certificates.addProvider')}
+              <Plus className="h-4 w-4" /> {t('certificates.addProvider')}
             </Button>
           </DialogTrigger>
-          <DialogContent className="sm:max-w-[500px]">
+          <DialogContent className="sm:max-w-[500px]" aria-describedby={undefined}>
             <DialogHeader>
               <DialogTitle>{t('certificates.addDnsProvider')}</DialogTitle>
             </DialogHeader>
@@ -307,8 +308,8 @@ function DnsProviders() {
         </Dialog>
       </div>
 
-      <div className="rounded-md border">
-        <Table>
+      <div className="min-w-0">
+        <Table className="stacked-table">
           <TableHeader>
             <TableRow>
               <TableHead>{t('certificates.name')}</TableHead>
@@ -328,19 +329,20 @@ function DnsProviders() {
               dnsProviders.map((provider) => (
                 <TableRow key={provider.id}>
                   <TableCell className="font-medium flex items-center gap-2">
-                    <Shield className="h-4 w-4 text-blue-500" />
+                    <Shield className="h-4 w-4 text-muted-foreground" />
                     {provider.name}
                   </TableCell>
-                  <TableCell className="capitalize">
+                  <TableCell data-label={t('certificates.type')} className="capitalize">
                     {provider.provider_type}
                   </TableCell>
-                  <TableCell>
+                  <TableCell data-label={t('certificates.createdAt')}>
                     {new Date(provider.created_at * 1000).toLocaleDateString()}
                   </TableCell>
-                  <TableCell>
+                  <TableCell className="max-md:text-end">
                     <Button
                       variant="ghost"
                       size="icon"
+                      aria-label={t('common.delete')}
                       onClick={() => handleDelete(provider.id)}
                     >
                       <Trash2 className="h-4 w-4 text-destructive" />

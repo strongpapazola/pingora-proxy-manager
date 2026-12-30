@@ -54,20 +54,20 @@ export function StreamsTab() {
 
   return (
     <Card>
-       <CardHeader className="pb-3">
+       <CardHeader>
             <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
               <div>
                 <CardTitle>{t('streams.title')}</CardTitle>
                 <CardDescription>{t('streams.description')}</CardDescription>
               </div>
               <div className="flex items-center gap-2">
-                <Button variant="outline" size="icon" onClick={() => refetch()} disabled={isLoading}>
-                  <RefreshCw className={`h-4 w-4 ${isLoading ? 'animate-spin' : ''}`} />
+                <Button variant="outline" size="icon" aria-label={t('common.refresh')} onClick={() => refetch()} disabled={isLoading}>
+                  <RefreshCw className={`h-4 w-4 ${isLoading ? 'motion-safe:animate-spin' : ''}`} />
                 </Button>
                 {canManageHosts && (
                 <Dialog open={isAddOpen} onOpenChange={setIsAddOpen}>
-                  <DialogTrigger asChild><Button><Plus className="mr-2 h-4 w-4" /> {t('streams.addStream')}</Button></DialogTrigger>
-                  <DialogContent>
+                  <DialogTrigger asChild><Button><Plus className="h-4 w-4" /> {t('streams.addStream')}</Button></DialogTrigger>
+                  <DialogContent aria-describedby={undefined}>
                     <DialogHeader><DialogTitle>{t('streams.addStream')}</DialogTitle></DialogHeader>
                     <div className="grid gap-4 py-4">
                       <div className="grid gap-2">
@@ -95,7 +95,7 @@ export function StreamsTab() {
                     </div>
                     <DialogFooter>
                        <Button onClick={handleAddStream} disabled={addStreamMutation.isPending}>
-                           {addStreamMutation.isPending && <RefreshCw className="mr-2 h-4 w-4 animate-spin" />}
+                           {addStreamMutation.isPending && <RefreshCw className="h-4 w-4 motion-safe:animate-spin" />}
                            {t('streams.save')}
                        </Button>
                     </DialogFooter>
@@ -106,25 +106,25 @@ export function StreamsTab() {
             </div>
        </CardHeader>
        <CardContent>
-          <Table>
+          <Table className="stacked-table">
              <TableHeader>
                <TableRow>
                  <TableHead>{t('streams.listenPort')}</TableHead>
                  <TableHead>{t('streams.protocol')}</TableHead>
                  <TableHead>{t('streams.destination')}</TableHead>
-                 <TableHead className="text-right">{t('streams.actions')}</TableHead>
+                 <TableHead className="text-end">{t('streams.actions')}</TableHead>
                </TableRow>
              </TableHeader>
              <TableBody>
                {streams?.map(stream => (
                  <TableRow key={stream.id}>
-                    <TableCell className="font-mono">:{stream.listen_port}</TableCell>
-                    <TableCell><Badge variant="outline">{stream.protocol.toUpperCase()}</Badge></TableCell>
-                    <TableCell className="font-mono">{stream.forward_host}:{stream.forward_port}</TableCell>
-                    <TableCell className="text-right">
+                    <TableCell data-label={t('streams.listenPort')} className="font-mono">:{stream.listen_port}</TableCell>
+                    <TableCell data-label={t('streams.protocol')}><Badge variant="outline">{stream.protocol.toUpperCase()}</Badge></TableCell>
+                    <TableCell data-label={t('streams.destination')} className="font-mono">{stream.forward_host}:{stream.forward_port}</TableCell>
+                    <TableCell className="text-end">
                         {canManageHosts && (
-                          <Button variant="ghost" size="sm" onClick={() => handleDeleteStream(stream.listen_port)}>
-                            <Trash2 className="h-4 w-4 text-red-500" />
+                          <Button variant="ghost" size="sm" aria-label={t('streams.delete')} onClick={() => handleDeleteStream(stream.listen_port)}>
+                            <Trash2 className="h-4 w-4 text-destructive" />
                           </Button>
                         )}
                     </TableCell>

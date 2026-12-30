@@ -13,14 +13,13 @@ import {
 interface Language {
   code: string;
   name: string;
-  flag: string;
   nativeName: string;
 }
 
 const SUPPORTED_LANGUAGES: readonly Language[] = [
-  { code: 'en', name: 'English', flag: '🇬🇧', nativeName: 'English' },
-  { code: 'it', name: 'Italian', flag: '🇮🇹', nativeName: 'Italiano' },
-  { code: 'ko', name: 'Korean', flag: '🇰🇷', nativeName: '한국어' },
+  { code: 'en', name: 'English', nativeName: 'English' },
+  { code: 'it', name: 'Italian', nativeName: 'Italiano' },
+  { code: 'ko', name: 'Korean', nativeName: '한국어' },
 ] as const;
 
 /**
@@ -41,7 +40,7 @@ export function LanguageSwitcher() {
 
   return (
     <Select value={i18n.language} onValueChange={handleLanguageChange}>
-      <SelectTrigger className="w-auto px-2 gap-2 border-0 bg-transparent focus:ring-0 focus:ring-offset-0 hover:bg-accent/50 transition-colors" aria-label={t('app.selectLanguage')}>
+      <SelectTrigger className="w-auto max-sm:size-11 max-sm:justify-center max-sm:[&>svg:last-child]:hidden max-sm:[&>span]:hidden px-2 gap-2 border-0 bg-transparent hover:bg-accent/50 transition-[background-color]" aria-label={t('app.selectLanguage')}>
         <Globe className="h-4 w-4" aria-hidden="true" />
         <span className="hidden sm:inline-block text-sm font-medium uppercase">{currentLanguage.code}</span>
       </SelectTrigger>
@@ -50,7 +49,6 @@ export function LanguageSwitcher() {
         {SUPPORTED_LANGUAGES.map((lang) => (
           <SelectItem key={lang.code} value={lang.code}>
             <span className="flex items-center gap-2">
-              <span role="img" aria-label={lang.name}>{lang.flag}</span>
               <span>{lang.nativeName}</span>
             </span>
           </SelectItem>

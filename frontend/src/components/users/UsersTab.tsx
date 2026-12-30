@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { toast } from "sonner";
 import { useTranslation } from "react-i18next";
-import { Plus, Trash2, Edit2, Shield, User, Eye, Loader2 } from "lucide-react";
+import { Plus, Trash2, Edit2, Shield, Eye, Loader2 } from "lucide-react";
 import {
   useUsers,
   useCreateUser,
@@ -53,7 +53,7 @@ export function UsersTab() {
   const { t } = useTranslation();
   
   const roleConfig = {
-    admin: { label: t('users.admin'), color: "destructive" as const, icon: Shield },
+    admin: { label: t('users.admin'), color: "outline" as const, icon: Shield },
     operator: { label: t('users.operator'), color: "default" as const, icon: Edit2 },
     viewer: { label: t('users.viewer'), color: "secondary" as const, icon: Eye },
   };
@@ -158,17 +158,16 @@ export function UsersTab() {
   if (isLoading) {
     return (
       <div className="flex items-center justify-center h-64">
-        <Loader2 className="h-8 w-8 animate-spin text-muted-foreground" />
+        <Loader2 className="h-8 w-8 motion-safe:animate-spin text-muted-foreground" />
       </div>
     );
   }
 
   return (
     <Card>
-      <CardHeader className="flex flex-row items-center justify-between">
+      <CardHeader className="gap-2 sm:flex-row sm:items-center sm:justify-between">
         <div>
-          <CardTitle className="flex items-center gap-2">
-            <User className="h-5 w-5" />
+          <CardTitle>
             {t('users.title')}
           </CardTitle>
           <CardDescription>
@@ -179,7 +178,7 @@ export function UsersTab() {
         <Dialog open={createOpen} onOpenChange={setCreateOpen}>
           <DialogTrigger asChild>
             <Button>
-              <Plus className="mr-2 h-4 w-4" /> {t('users.addUser')}
+              <Plus className="h-4 w-4" /> {t('users.addUser')}
             </Button>
           </DialogTrigger>
           <DialogContent>
@@ -232,7 +231,7 @@ export function UsersTab() {
               </Button>
               <Button onClick={handleCreate} disabled={createUser.isPending}>
                 {createUser.isPending && (
-                  <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                  <Loader2 className="h-4 w-4 motion-safe:animate-spin" />
                 )}
                 {t('users.addUser')}
               </Button>
@@ -242,14 +241,14 @@ export function UsersTab() {
       </CardHeader>
 
       <CardContent>
-        <Table>
+        <Table className="stacked-table">
           <TableHeader>
             <TableRow>
               <TableHead>{t('users.username')}</TableHead>
               <TableHead>{t('users.role')}</TableHead>
               <TableHead>{t('users.created')}</TableHead>
               <TableHead>{t('users.lastLogin')}</TableHead>
-              <TableHead className="text-right">{t('users.actions')}</TableHead>
+              <TableHead className="text-end">{t('users.actions')}</TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
@@ -260,22 +259,23 @@ export function UsersTab() {
               return (
                 <TableRow key={user.id}>
                   <TableCell className="font-medium">{user.username}</TableCell>
-                  <TableCell>
+                  <TableCell data-label={t('users.role')}>
                     <Badge variant={role.color} className="flex items-center gap-1 w-fit">
                       <RoleIcon className="h-3 w-3" />
                       {t(`users.${user.role}`)}
                     </Badge>
                   </TableCell>
-                  <TableCell className="text-muted-foreground">
+                  <TableCell data-label={t('users.created')} className="text-muted-foreground">
                     {formatDate(user.created_at)}
                   </TableCell>
-                  <TableCell className="text-muted-foreground">
+                  <TableCell data-label={t('users.lastLogin')} className="text-muted-foreground">
                     {formatDate(user.last_login)}
                   </TableCell>
-                  <TableCell className="text-right space-x-2">
+                  <TableCell className="text-end space-x-2">
                     <Button
                       variant="ghost"
                       size="sm"
+                      aria-label={t('users.edit')}
                       onClick={() => openEdit(user)}
                     >
                       <Edit2 className="h-4 w-4" />
@@ -283,6 +283,7 @@ export function UsersTab() {
                     <Button
                       variant="ghost"
                       size="sm"
+                      aria-label={t('users.delete')}
                       onClick={() => handleDelete(user)}
                       className="text-destructive hover:text-destructive"
                     >
@@ -346,7 +347,7 @@ export function UsersTab() {
             </Button>
             <Button onClick={handleEdit} disabled={updateUser.isPending}>
               {updateUser.isPending && (
-                <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                <Loader2 className="h-4 w-4 motion-safe:animate-spin" />
               )}
               {t('users.save')}
             </Button>

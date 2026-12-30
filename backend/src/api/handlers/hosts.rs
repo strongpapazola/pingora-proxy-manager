@@ -34,6 +34,7 @@ pub async fn list_hosts(
         .hosts
         .iter()
         .map(|(d, c)| HostRes {
+            id: c.id,
             domain: d.clone(),
             enabled: c.enabled,
             aliases: c.aliases.clone(),

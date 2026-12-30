@@ -2,11 +2,15 @@
   "app": {
     "title": "Pingora Manager",
     "subtitle": "프록시 관리를 위해 로그인하세요",
+    "navigation": "탐색",
     "mainTitle": "Pingora Proxy Manager",
     "mainSubtitle": "고성능 Rust 기반 프록시 엔진",
     "logout": "로그아웃",
     "selectLanguage": "언어 선택",
-    "toggleTheme": "테마 변경"
+    "toggleTheme": "테마 변경",
+    "traffic": "트래픽",
+    "security": "보안",
+    "system": "시스템"
   },
   "login": {
     "username": "사용자 이름",
@@ -29,16 +33,19 @@
     "settings": "설정"
   },
   "dashboard": {
-    "totalRequests": "총 요청 수",
+    "totalRequests": "요청 수",
     "dataTransfer": "데이터 전송량",
-    "successRate": "성공률 (2xx)",
     "errors": "오류 (4xx/5xx)",
-    "sinceRestart": "마지막 재시작 이후",
-    "totalBandwidth": "총 대역폭 사용량",
-    "successfulResponses": "성공적인 응답",
-    "clientServerErrors": "클라이언트 또는 서버 오류",
-    "trafficOverview": "트래픽 개요",
-    "requestsPerMinute": "지난 24시간 동안의 분당 요청 수"
+    "successfulResponses": "성공 (2xx)",
+    "trafficOverview": "트래픽 기록",
+    "requestsPerMinute": "분당 요청 수",
+    "currentWindow": "60초마다 카운터 초기화",
+    "live": "실시간 트래픽",
+    "unavailable": "트래픽 데이터를 사용할 수 없습니다",
+    "noHistory": "이 기간에 기록된 트래픽이 없습니다",
+    "period": "차트 기간",
+    "hours": "{{count}}시간",
+    "peak": "분당 최대값"
   },
   "hosts": {
     "aliases": "도메인 별칭",
@@ -52,8 +59,9 @@
     "noMatchingCertificates": "입력한 도메인과 일치하는 저장된 인증서가 없습니다.",
     "certificatesUnavailable": "인증서를 불러올 수 없습니다.",
     "certificateDoesNotMatch": "선택한 인증서가 모든 호스트에 적용되어야 합니다.",
-    "disableHost": "프록시 호스트 비활성화",
-    "enableHost": "프록시 호스트 활성화",
+    "disableHost": "비활성화",
+    "enableHost": "활성화",
+    "saveFailed": "{{domain}} 호스트를 저장할 수 없습니다.",
     "statusUpdateFailed": "프록시 호스트 상태를 변경하지 못했습니다.",
     "title": "프록시 호스트",
     "description": "라우팅 및 리디렉션 규칙을 관리합니다.",
@@ -145,7 +153,15 @@
     "configuredHeaders": "설정된 헤더 목록",
     "noHeaders": "설정된 사용자 정의 헤더가 없습니다.",
     "destination": "목적지",
-    "status": "상태"
+    "status": "상태",
+    "noResults": "일치하는 호스트가 없습니다",
+    "noHosts": "설정된 프록시 호스트가 없습니다",
+    "loadFailed": "프록시 호스트를 불러올 수 없습니다.",
+    "all": "전체",
+    "noCertificate": "인증서 없음",
+    "online": "온라인",
+    "onlineHelp": "프록시 호스트가 활성화되었습니다. 업스트림 상태는 확인하지 않습니다.",
+    "proxyHostNumber": "프록시 호스트 #{{id}}"
   },
   "streams": {
     "title": "스트림",
@@ -349,7 +365,8 @@
     "apply": "설정 적용",
     "applySuccess": "설정이 성공적으로 적용되었습니다",
     "applyError": "설정 적용에 실패했습니다",
-    "reset": "초기화"
+    "reset": "초기화",
+    "errorPage": "오류 페이지 HTML"
   },
   "common": {
     "loading": "로드 중...",

@@ -2,11 +2,15 @@
   "app": {
     "title": "Pingora Manager",
     "subtitle": "Accedi per gestire il tuo proxy",
+    "navigation": "Navigazione",
     "mainTitle": "Pingora Proxy Manager",
     "mainSubtitle": "Motore proxy ad alte prestazioni basato su Rust",
     "logout": "Esci",
     "selectLanguage": "Seleziona lingua",
-    "toggleTheme": "Cambia tema"
+    "toggleTheme": "Cambia tema",
+    "traffic": "Traffico",
+    "security": "Sicurezza",
+    "system": "Sistema"
   },
   "login": {
     "username": "Nome utente",
@@ -29,16 +33,19 @@
     "settings": "Impostazioni"
   },
   "dashboard": {
-    "totalRequests": "Richieste totali",
-    "dataTransfer": "Trasferimento dati",
-    "successRate": "Tasso di successo (2xx)",
+    "totalRequests": "Richieste",
+    "dataTransfer": "Dati trasferiti",
     "errors": "Errori (4xx/5xx)",
-    "sinceRestart": "Dall'ultimo riavvio",
-    "totalBandwidth": "Utilizzo totale della banda",
-    "successfulResponses": "Risposte riuscite",
-    "clientServerErrors": "Errori client o server",
-    "trafficOverview": "Panoramica del traffico",
-    "requestsPerMinute": "Richieste al minuto nelle ultime 24 ore"
+    "successfulResponses": "Successi (2xx)",
+    "trafficOverview": "Cronologia del traffico",
+    "requestsPerMinute": "Richieste al minuto",
+    "currentWindow": "I contatori si azzerano ogni 60 secondi",
+    "live": "Traffico in tempo reale",
+    "unavailable": "Dati sul traffico non disponibili",
+    "noHistory": "Nessun traffico registrato in questo periodo",
+    "period": "Periodo del grafico",
+    "hours": "{{count}}h",
+    "peak": "Picco al minuto"
   },
   "hosts": {
     "aliases": "Alias di dominio",
@@ -52,8 +59,9 @@
     "noMatchingCertificates": "Nessun certificato salvato copre i domini inseriti.",
     "certificatesUnavailable": "Impossibile caricare i certificati.",
     "certificateDoesNotMatch": "Il certificato selezionato deve coprire tutti gli host.",
-    "disableHost": "Disabilita host proxy",
-    "enableHost": "Abilita host proxy",
+    "disableHost": "Disabilita",
+    "enableHost": "Abilita",
+    "saveFailed": "Impossibile salvare {{domain}}.",
     "statusUpdateFailed": "Impossibile aggiornare lo stato dell'host proxy.",
     "title": "Host proxy",
     "description": "Gestisci le tue regole di routing e reindirizzamento.",
@@ -145,7 +153,15 @@
     "configuredHeaders": "Intestazioni Configurate",
     "noHeaders": "Nessuna intestazione personalizzata configurata.",
     "destination": "Destinazione",
-    "status": "Stato"
+    "status": "Stato",
+    "noResults": "Nessun host corrispondente",
+    "noHosts": "Nessun host proxy configurato",
+    "loadFailed": "Impossibile caricare gli host proxy.",
+    "all": "Tutti",
+    "noCertificate": "Nessun certificato",
+    "online": "Online",
+    "onlineHelp": "Host proxy abilitato. Lo stato del server di destinazione non è verificato.",
+    "proxyHostNumber": "HOST PROXY #{{id}}"
   },
   "streams": {
     "title": "Stream",
@@ -349,7 +365,8 @@
     "apply": "Applica configurazione",
     "applySuccess": "Configurazione applicata con successo",
     "applyError": "Impossibile applicare la configurazione",
-    "reset": "Reimposta"
+    "reset": "Reimposta",
+    "errorPage": "HTML della pagina di errore"
   },
   "common": {
     "loading": "Caricamento...",

@@ -38,17 +38,13 @@ import {
 } from "@/components/ui/dialog";
 
 const actionColors: Record<string, string> = {
-  login: "bg-orange-500/10 text-orange-700 dark:text-orange-400 border-orange-500/20 hover:bg-orange-500/20",
-  create: "bg-green-500/10 text-green-700 dark:text-green-400 border-green-500/20 hover:bg-green-500/20",
-  update: "bg-blue-500/10 text-blue-700 dark:text-blue-400 border-blue-500/20 hover:bg-blue-500/20",
-  delete: "bg-red-500/10 text-red-700 dark:text-red-400 border-red-500/20 hover:bg-red-500/20",
-  change_password: "bg-zinc-500/10 text-zinc-700 dark:text-zinc-400 border-zinc-500/20 hover:bg-zinc-500/20",
-  request: "bg-purple-500/10 text-purple-700 dark:text-purple-400 border-purple-500/20 hover:bg-purple-500/20",
-  upload: "bg-cyan-500/10 text-cyan-700 dark:text-cyan-400 border-cyan-500/20 hover:bg-cyan-500/20",
-  add_client: "bg-green-500/10 text-green-700 dark:text-green-400 border-green-500/20 hover:bg-green-500/20",
-  remove_client: "bg-red-500/10 text-red-700 dark:text-red-400 border-red-500/20 hover:bg-red-500/20",
-  add_ip: "bg-green-500/10 text-green-700 dark:text-green-400 border-green-500/20 hover:bg-green-500/20",
-  remove_ip: "bg-red-500/10 text-red-700 dark:text-red-400 border-red-500/20 hover:bg-red-500/20",
+  create: "bg-success/10 text-success",
+  add_client: "bg-success/10 text-success",
+  add_ip: "bg-success/10 text-success",
+  delete: "bg-destructive/10 text-destructive",
+  remove_client: "bg-destructive/10 text-destructive",
+  remove_ip: "bg-destructive/10 text-destructive",
+  change_password: "bg-warning/10 text-warning",
 };
 
 const actionLabels: Record<string, string> = {
@@ -120,8 +116,7 @@ export function AuditLogsTab() {
       <CardHeader>
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
           <div>
-            <CardTitle className="flex items-center gap-2">
-              <FileText className="h-5 w-5" />
+            <CardTitle>
               {t('audit.title')}
             </CardTitle>
             <CardDescription>
@@ -134,7 +129,7 @@ export function AuditLogsTab() {
             onClick={() => refetch()}
             disabled={isFetching}
           >
-            <RefreshCw className={`mr-2 h-4 w-4 ${isFetching ? "animate-spin" : ""}`} />
+            <RefreshCw className={`h-4 w-4 ${isFetching ? "motion-safe:animate-spin" : ""}`} />
             {t('common.refresh')}
           </Button>
         </div>
@@ -167,9 +162,9 @@ export function AuditLogsTab() {
               </SelectContent>
             </Select>
           </div>
-          <div className="flex items-end gap-2">
+          <div className="flex flex-wrap items-end gap-2">
             <Button onClick={applyFilters}>
-              <Filter className="mr-2 h-4 w-4" />
+              <Filter className="h-4 w-4" />
               {t('common.apply')}
             </Button>
             <Button variant="outline" onClick={clearFilters}>
@@ -182,11 +177,11 @@ export function AuditLogsTab() {
       <CardContent>
         {isLoading ? (
           <div className="flex items-center justify-center h-64">
-            <Loader2 className="h-8 w-8 animate-spin text-muted-foreground" />
+            <Loader2 className="h-8 w-8 motion-safe:animate-spin text-muted-foreground" />
           </div>
         ) : (
-          <div className="rounded-md border">
-            <Table>
+          <div className="min-w-0">
+            <Table className="stacked-table">
               <TableHeader>
                 <TableRow>
                   <TableHead className="w-[180px]">{t('audit.timestamp')}</TableHead>
@@ -206,13 +201,13 @@ export function AuditLogsTab() {
                     <TableCell className="font-mono text-xs text-muted-foreground">
                       {formatTimestamp(log.timestamp)}
                     </TableCell>
-                    <TableCell className="font-medium">{log.username}</TableCell>
-                    <TableCell>
+                    <TableCell data-label={t('audit.user')} className="font-medium">{log.username}</TableCell>
+                    <TableCell data-label={t('audit.action')}>
                       <Badge variant="outline" className={actionColors[log.action] || ""}>
                         {actionLabels[log.action] || log.action}
                       </Badge>
                     </TableCell>
-                    <TableCell>
+                    <TableCell data-label={t('audit.resource')}>
                       <div className="flex flex-col">
                         <span className="text-sm">
                           {resourceTypeLabels[log.resource_type] || log.resource_type}
@@ -224,7 +219,7 @@ export function AuditLogsTab() {
                         )}
                       </div>
                     </TableCell>
-                    <TableCell className="max-w-[300px]">
+                    <TableCell data-label={t('audit.details')} className="md:max-w-[300px]">
                       <div className="flex items-center gap-2">
                         <span className="text-sm text-muted-foreground truncate flex-1">
                           {log.details || "-"}
@@ -247,7 +242,7 @@ export function AuditLogsTab() {
         )}
 
         {logs && logs.length > 0 && (
-          <div className="flex items-center justify-between pt-4">
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-4">
             <p className="text-sm text-muted-foreground">
               Showing {logs.length} entries
             </p>
@@ -276,7 +271,7 @@ export function AuditLogsTab() {
             
             {selectedLog && (
               <div className="space-y-4">
-                <div className="grid grid-cols-2 gap-4">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div className="space-y-1">
                     <Label className="text-muted-foreground">User</Label>
                     <p className="font-medium">{selectedLog.username}</p>

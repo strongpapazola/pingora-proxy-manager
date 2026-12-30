@@ -107,19 +107,19 @@ export function AccessListsTab() {
 
   return (
     <Card>
-       <CardHeader className="pb-3">
+       <CardHeader>
             <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
               <div>
                 <CardTitle>{t('access.title')}</CardTitle>
                 <CardDescription>{t('access.description')}</CardDescription>
               </div>
               <div className="flex items-center gap-2">
-                <Button variant="outline" size="icon" onClick={() => refetch()} disabled={isLoading}>
-                  <RefreshCw className={`h-4 w-4 ${isLoading ? 'animate-spin' : ''}`} />
+                <Button variant="outline" size="icon" aria-label={t('common.refresh')} onClick={() => refetch()} disabled={isLoading}>
+                  <RefreshCw className={`h-4 w-4 ${isLoading ? 'motion-safe:animate-spin' : ''}`} />
                 </Button>
                 {canManageHosts && (
                 <Dialog open={isAddOpen} onOpenChange={setIsAddOpen}>
-                  <DialogTrigger asChild><Button><Plus className="mr-2 h-4 w-4" /> {t('access.addList')}</Button></DialogTrigger>
+                  <DialogTrigger asChild><Button><Plus className="h-4 w-4" /> {t('access.addList')}</Button></DialogTrigger>
                   <DialogContent>
                     <DialogHeader><DialogTitle>{t('access.addList')}</DialogTitle>
                     <DialogDescription>
@@ -142,26 +142,28 @@ export function AccessListsTab() {
             </div>
        </CardHeader>
        <CardContent>
-          <Table>
+          <Table className="stacked-table">
              <TableHeader>
                <TableRow>
                  <TableHead>{t('access.name')}</TableHead>
                  <TableHead>{t('access.clients')}</TableHead>
                  <TableHead>{t('access.ipRules')}</TableHead>
-                 <TableHead className="text-right">{t('access.actions')}</TableHead>
+                 <TableHead className="text-end">{t('access.actions')}</TableHead>
                </TableRow>
              </TableHeader>
              <TableBody>
                {accessLists?.map(list => (
                  <TableRow key={list.id}>
-                    <TableCell className="font-medium">{list.name}</TableCell>
-                    <TableCell>
+                    <TableCell data-label={t('access.name')} className="font-medium">{list.name}</TableCell>
+                    <TableCell data-label={t('access.clients')}>
                         <div className="flex flex-wrap gap-1">
+                            {list.clients.length === 0 && <span className="md:hidden">{t('access.noUsers')}</span>}
                             {list.clients.map(c => <Badge key={c.username} variant="outline" className="text-xs"><User className="h-3 w-3 mr-1"/>{c.username}</Badge>)}
                         </div>
                     </TableCell>
-                    <TableCell>
+                    <TableCell data-label={t('access.ipRules')}>
                         <div className="flex flex-wrap gap-1">
+                            {list.ips.length === 0 && <span className="md:hidden">{t('access.noIpRules')}</span>}
                             {list.ips.map(ip => (
                                 <Badge key={ip.ip} variant={ip.action === 'allow' ? 'default' : 'destructive'} className="text-xs">
                                     {ip.action === 'allow' ? <Shield className="h-3 w-3 mr-1"/> : <Globe className="h-3 w-3 mr-1"/>}
@@ -170,15 +172,15 @@ export function AccessListsTab() {
                             ))}
                         </div>
                     </TableCell>
-                    <TableCell className="text-right">
+                    <TableCell className="text-end">
                         {canManageHosts && (
                           <Button variant="outline" size="sm" className="mr-2" onClick={() => openManage(list)}>
                               {t('access.manage')}
                           </Button>
                         )}
                         {canManageHosts && (
-                          <Button variant="ghost" size="sm" onClick={() => handleDeleteList(list.id)}>
-                            <Trash2 className="h-4 w-4 text-red-500" />
+                          <Button variant="ghost" size="sm" aria-label={t('access.delete')} onClick={() => handleDeleteList(list.id)}>
+                            <Trash2 className="h-4 w-4 text-destructive" />
                           </Button>
                         )}
                     </TableCell>
@@ -195,7 +197,7 @@ export function AccessListsTab() {
 
        {/* Manage Items Dialog */}
        <Dialog open={isManageOpen} onOpenChange={setIsManageOpen}>
-           <DialogContent className="max-w-3xl">
+           <DialogContent className="max-w-3xl" aria-describedby={undefined}>
                <DialogHeader>
                    <DialogTitle>{t('access.manageItems')} - {editingList?.name}</DialogTitle>
                </DialogHeader>
@@ -205,23 +207,23 @@ export function AccessListsTab() {
                        <div className="flex items-center justify-between border-b pb-2">
                            <h3 className="font-semibold">{t('access.basicAuth')}</h3>
                        </div>
-                       <div className="flex gap-2 items-end">
-                           <div className="grid gap-1 flex-1">
+                       <div className="grid grid-cols-1 gap-2 sm:flex sm:items-end">
+                           <div className="grid min-w-0 gap-1 flex-1">
                                <Label className="text-xs">{t('access.username')}</Label>
                                <Input value={newClientUser} onChange={e => setNewClientUser(e.target.value)} />
                            </div>
-                           <div className="grid gap-1 flex-1">
+                           <div className="grid min-w-0 gap-1 flex-1">
                                <Label className="text-xs">{t('access.password')}</Label>
                                <Input type="password" value={newClientPass} onChange={e => setNewClientPass(e.target.value)} />
                            </div>
-                           <Button size="sm" onClick={handleAddClient} disabled={addClientMutation.isPending}><Plus className="h-4 w-4"/></Button>
+                           <Button size="sm" aria-label={t('access.addClient')} onClick={handleAddClient} disabled={addClientMutation.isPending}><Plus className="h-4 w-4"/></Button>
                        </div>
-                       <div className="space-y-2 max-h-[300px] overflow-y-auto">
+                       <div className="space-y-2 max-h-[300px] overflow-y-auto overscroll-contain">
                            {currentEditingList?.clients.map(client => (
                                <div key={client.username} className="flex items-center justify-between p-2 bg-muted rounded text-sm">
                                    <span className="flex items-center"><User className="h-3 w-3 mr-2 text-muted-foreground"/>{client.username}</span>
                                    <Button variant="ghost" size="sm" className="h-6 w-6 p-0" onClick={() => handleRemoveClient(client.username)} disabled={removeClientMutation.isPending}>
-                                       <X className="h-3 w-3 text-red-500"/>
+                                       <X className="h-3 w-3 text-destructive"/>
                                    </Button>
                                </div>
                             ))}
@@ -235,12 +237,12 @@ export function AccessListsTab() {
                        <div className="flex items-center justify-between border-b pb-2">
                            <h3 className="font-semibold">{t('access.ipAddressRules')}</h3>
                        </div>
-                       <div className="flex gap-2 items-end">
-                           <div className="grid gap-1 flex-1">
+                       <div className="grid grid-cols-1 gap-2 sm:flex sm:items-end">
+                           <div className="grid min-w-0 gap-1 flex-1">
                                <Label className="text-xs">{t('access.ipAddress')}</Label>
                                <Input value={newIp} onChange={e => setNewIp(e.target.value)} placeholder="1.2.3.4" />
                            </div>
-                           <div className="grid gap-1 w-[80px]">
+                           <div className="grid gap-1 sm:w-28">
                                <Label className="text-xs">{t('access.action')}</Label>
                                <Select value={newIpAction} onValueChange={v => setNewIpAction(v as "allow" | "deny")}>
                                    <SelectTrigger className="h-10"><SelectValue/></SelectTrigger>
@@ -250,17 +252,17 @@ export function AccessListsTab() {
                                    </SelectContent>
                                </Select>
                            </div>
-                           <Button size="sm" onClick={handleAddIp} disabled={addIpMutation.isPending}><Plus className="h-4 w-4"/></Button>
+                           <Button size="sm" aria-label={t('access.addRule')} onClick={handleAddIp} disabled={addIpMutation.isPending}><Plus className="h-4 w-4"/></Button>
                        </div>
-                       <div className="space-y-2 max-h-[300px] overflow-y-auto">
+                       <div className="space-y-2 max-h-[300px] overflow-y-auto overscroll-contain">
                            {currentEditingList?.ips.map(ip => (
                                <div key={ip.ip} className="flex items-center justify-between p-2 bg-muted rounded text-sm">
                                    <span className="flex items-center">
-                                       {ip.action === 'allow' ? <Shield className="h-3 w-3 mr-2 text-green-600"/> : <Globe className="h-3 w-3 mr-2 text-red-500"/>}
-                                       <span className={ip.action === 'deny' ? 'text-red-700' : 'text-green-700'}>{ip.ip}</span>
+                                       {ip.action === 'allow' ? <Shield className="h-3 w-3 mr-2 text-success"/> : <Globe className="h-3 w-3 mr-2 text-destructive"/>}
+                                       <span className={ip.action === 'deny' ? 'text-destructive' : 'text-success'}>{ip.ip}</span>
                                    </span>
                                    <Button variant="ghost" size="sm" className="h-6 w-6 p-0" onClick={() => handleRemoveIp(ip.ip)} disabled={removeIpMutation.isPending}>
-                                       <X className="h-3 w-3 text-red-500"/>
+                                       <X className="h-3 w-3 text-destructive"/>
                                    </Button>
                                </div>
                             ))}

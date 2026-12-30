@@ -61,20 +61,22 @@ export function SettingsTab() {
         </CardHeader>
         <CardContent>
           <div className="grid gap-4">
-            <Textarea 
-              className="font-mono min-h-[400px]" 
+            <label htmlFor="error-page" className="text-sm font-bold">{t("settings.errorPage")}</label>
+            <Textarea
+              id="error-page"
+              className="min-h-[45dvh] bg-card p-4 font-mono leading-relaxed"
               value={html}
               disabled={loading}
               onChange={(e: React.ChangeEvent<HTMLTextAreaElement>) => setHtml(e.target.value)} 
               placeholder="<html>...</html>"
             />
-            <div className="flex justify-end gap-2">
+            <div className="flex flex-wrap justify-end gap-2">
               <Button variant="outline" onClick={handleReset} disabled={loading}>
-                <RefreshCw className={`mr-2 h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
+                <RefreshCw className={`h-4 w-4 ${loading ? 'motion-safe:animate-spin' : ''}`} />
                 {t('settings.reset')}
               </Button>
               <Button onClick={handleSave} disabled={loading}>
-                <Save className="mr-2 h-4 w-4" />
+                <Save className="h-4 w-4" />
                 {t('settings.save')}
               </Button>
             </div>

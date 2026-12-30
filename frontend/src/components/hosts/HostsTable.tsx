@@ -1,143 +1,169 @@
-import { useState } from "react";
-import { Badge } from "@/components/ui/badge";
+import { useRef, useState } from "react";
+import * as Menu from "@radix-ui/react-dropdown-menu";
+import { ArrowRightLeft, CornerDownRight, EllipsisVertical, Link2, LockKeyhole, Power, ShieldAlert, ShieldCheck, SquarePen, Trash2 } from "lucide-react";
+import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { ArrowRightLeft, Link2, Lock, Power, Settings, ShieldCheck, Trash2 } from "lucide-react";
-import { useTranslation } from "react-i18next";
 import type { Host } from "@/hooks/useHosts";
 import type { Cert } from "@/hooks/useCertificates";
 import { automaticCertificate } from "@/lib/certificateNames";
+import { EditHostDialog } from "./EditHostDialog";
 
 interface HostsTableProps {
   hosts: Host[];
   certs: Cert[];
+  certsPending: boolean;
   canManageHosts: boolean;
-  onEdit: (host: Host, tab: "settings" | "ssl") => void;
   onSetEnabled: (domain: string, enabled: boolean) => void;
   statusUpdating: boolean;
   onDelete: (domain: string) => void;
 }
 
-export function HostsTable({ hosts, certs, canManageHosts, onEdit, onSetEnabled, statusUpdating, onDelete }: HostsTableProps) {
-  const { t } = useTranslation();
+function Certificate({ cert, pending }: { cert?: Cert; pending: boolean }) {
+  const { t, i18n } = useTranslation();
   const [now] = useState(() => Date.now() / 1000);
+  if (pending) return <span className="text-muted-foreground">—</span>;
+  if (!cert) return <span className="text-muted-foreground">{t("hosts.noCertificate")}</span>;
 
+  const daysLeft = Math.floor((cert.expires_at - now) / 86400);
+  const expiry = new Date(cert.expires_at * 1000).toLocaleDateString(i18n.resolvedLanguage);
+  const Icon = daysLeft < 30 ? ShieldAlert : ShieldCheck;
   return (
-    <Table>
-      <TableHeader>
-        <TableRow>
-          <TableHead>{t('hosts.domain')}</TableHead>
-          <TableHead>{t('hosts.destination')}</TableHead>
-          <TableHead>{t('hosts.locations')}</TableHead>
-          <TableHead>{t('hosts.status')}</TableHead>
-          <TableHead className="text-right">{t('hosts.actions')}</TableHead>
-        </TableRow>
-      </TableHeader>
-      <TableBody>
-        {hosts.map(host => {
-          const cert = host.certificate_domain
-            ? certs.find(c => c.domain === host.certificate_domain)
-            : automaticCertificate(certs, host.domain);
-          const enabled = host.enabled ?? true;
-          const statusAction = t(enabled ? "hosts.disableHost" : "hosts.enableHost");
-          const editSsl = t("hosts.sslCertificate");
-          let sslColor = "text-slate-400"; // Default: No cert
-          let sslTitle = "No SSL Certificate";
+    <div className="space-y-1">
+      <div className="flex items-start gap-1.5">
+        <Icon className={`mt-0.5 size-4 shrink-0 ${daysLeft < 0 ? "text-destructive" : daysLeft < 30 ? "text-warning" : "text-success"}`} />
+        <span className="font-mono text-[0.8125rem]" dir="ltr">{cert.domain.split(",").join(", ")}</span>
+      </div>
+      <p className={`text-xs ${daysLeft < 0 ? "text-destructive" : daysLeft < 30 ? "text-warning" : "text-muted-foreground"}`}>
+        {daysLeft < 0 ? t("certificates.expired") : daysLeft < 30 ? t("certificates.renewSoon") : t("certificates.expires")} {expiry}
+      </p>
+    </div>
+  );
+}
 
-          if (cert) {
-            const daysLeft = Math.floor((cert.expires_at - now) / 86400);
-            if (daysLeft < 0) {
-              sslColor = "text-red-500";
-              sslTitle = `Expired (${new Date(cert.expires_at * 1000).toLocaleDateString()})`;
-            } else if (daysLeft < 30) {
-              sslColor = "text-yellow-500";
-              sslTitle = `Expires soon (${daysLeft} days)`;
-            } else {
-              sslColor = "text-green-500";
-              sslTitle = `Valid until ${new Date(cert.expires_at * 1000).toLocaleDateString()}`;
-            }
-          }
+function Destination({ host }: { host: Host }) {
+  const { t } = useTranslation();
+  return (
+    <div className="space-y-1.5">
+      <p className="text-xs font-semibold text-muted-foreground xl:hidden">{t("hosts.destination")}</p>
+      <div dir="ltr" className="flex items-center gap-1.5 font-mono text-[0.8125rem]">
+        {host.redirect_to ? (
+          <><Link2 className="size-4 shrink-0" /><span>{host.redirect_to}</span><span className="shrink-0 text-muted-foreground">{host.redirect_status}</span></>
+        ) : (
+          <span><span className="text-muted-foreground">{host.scheme}://</span>{host.target}</span>
+        )}
+      </div>
+      {!!host.locations?.length && <span className="sr-only">{t("hosts.locations")}</span>}
+      {host.locations?.map(location => (
+        <div key={location.path} dir="ltr" className="flex items-center gap-1.5 font-mono text-xs text-muted-foreground">
+          <CornerDownRight className="size-3.5 shrink-0" />
+          <span>{location.path} → {location.target}</span>
+          {location.rewrite && <ArrowRightLeft className="size-3.5 shrink-0" aria-label={t("hosts.stripPath")} />}
+        </div>
+      ))}
+    </div>
+  );
+}
 
-          return (
-            <TableRow key={host.domain}>
-              <TableCell className="font-medium">
-                <div className="flex flex-col">
-                  <div className="flex items-center gap-2">
-                    <span>{host.domain}</span>
-                    {cert && <span title={`${cert.domain} (${sslTitle})`}><ShieldCheck className={`h-3 w-3 ${sslColor}`} /></span>}
-                  </div>
-                  {host.aliases?.map(alias => (
-                    <span key={alias} className="text-xs text-muted-foreground">{alias}</span>
-                  ))}
-                  <div className="flex gap-1 mt-1">
-                    {host.ssl_forced && <Badge variant="outline" className="text-[10px] border-green-200 text-green-700 bg-green-50"><ShieldCheck className="h-3 w-3 mr-1" /> {t('hosts.httpsOnly')}</Badge>}
-                    {host.access_list_id && <Badge variant="outline" className="text-[10px] border-orange-200 text-orange-700 bg-orange-50"><Lock className="h-3 w-3 mr-1" /> ACL</Badge>}
-                    {host.hsts_enabled && <Badge variant="outline" className="text-[10px]">HSTS</Badge>}
-                  </div>
-                </div>
-              </TableCell>
-              <TableCell>
-                {host.redirect_to ? (
-                  <div className="flex items-center text-blue-600">
-                    <Link2 className="h-3 w-3 mr-1" />
-                    <span className="text-xs font-mono">{host.redirect_to}</span>
-                    <Badge variant="secondary" className="ml-2 text-[10px]">{host.redirect_status}</Badge>
-                  </div>
-                ) : (
-                  <div className="flex items-center">
-                    <span className="text-sm">{host.target}</span>
-                    <Badge variant="outline" className="ml-2 text-[10px]">{host.scheme}</Badge>
-                  </div>
-                )}
-              </TableCell>
-              <TableCell>
-                {host.locations && host.locations.length > 0 ? (
-                  <div className="flex flex-wrap gap-1">
-                    {host.locations.map(l => (
-                      <Badge key={l.path} variant="secondary" className="text-[10px]">
-                        {l.path} → {l.target}
-                        {l.rewrite && <ArrowRightLeft className="ml-1 h-3 w-3 inline" />}
-                      </Badge>
+type HostActionsProps = Pick<HostsTableProps, "onSetEnabled" | "statusUpdating" | "onDelete"> & { host: Host };
+
+function HostActions({ host, onSetEnabled, statusUpdating, onDelete }: HostActionsProps) {
+  const { t } = useTranslation();
+  const [editing, setEditing] = useState(false);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const enabled = host.enabled !== false;
+  return (
+    <>
+      <Menu.Root>
+        <Menu.Trigger asChild>
+          <Button ref={trigger} variant="ghost" size="icon" aria-label={`${t("hosts.actions")} · ${host.domain}`}>
+            <EllipsisVertical />
+          </Button>
+        </Menu.Trigger>
+        <Menu.Portal>
+          <Menu.Content align="end" sideOffset={4} collisionPadding={10} className="floating-panel host-menu">
+            <Menu.Label className="host-menu-label">
+              {Number.isFinite(host.id) ? t("hosts.proxyHostNumber", { id: host.id }) : host.domain}
+            </Menu.Label>
+            <Menu.Item onSelect={() => setEditing(true)}>
+              <SquarePen />{t("hosts.edit")}
+            </Menu.Item>
+            <Menu.Item disabled={statusUpdating} onSelect={() => onSetEnabled(host.domain, !enabled)}>
+              <Power />{t(enabled ? "hosts.disableHost" : "hosts.enableHost")}
+            </Menu.Item>
+            <Menu.Separator className="my-2 border-t" />
+            <Menu.Item className="data-[highlighted]:text-destructive" onSelect={() => onDelete(host.domain)}>
+              <Trash2 />{t("hosts.delete")}
+            </Menu.Item>
+          </Menu.Content>
+        </Menu.Portal>
+      </Menu.Root>
+      {editing && (
+        <EditHostDialog host={host} onClose={() => setEditing(false)} returnFocus={() => trigger.current?.focus()} />
+      )}
+    </>
+  );
+}
+
+export function HostsTable({ hosts, certs, certsPending, canManageHosts, onSetEnabled, statusUpdating, onDelete }: HostsTableProps) {
+  const { t } = useTranslation();
+  return (
+    <div className="host-list">
+      <Table className="hosts-table">
+        <TableHeader>
+          <TableRow>
+            <TableHead>{t("hosts.domain")}</TableHead>
+            <TableHead>{t("hosts.destination")}</TableHead>
+            <TableHead>{t("hosts.sslCertificate")}</TableHead>
+            <TableHead className="w-36">{t("hosts.status")}</TableHead>
+            {canManageHosts && <TableHead className="w-20"><span className="sr-only">{t("hosts.actions")}</span></TableHead>}
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {hosts.map(host => {
+            const cert = host.certificate_domain
+              ? certs.find(c => c.domain === host.certificate_domain)
+              : automaticCertificate(certs, host.domain);
+            const enabled = host.enabled !== false;
+            return (
+              <TableRow key={host.id ?? host.domain}>
+                <TableCell>
+                  <div className="space-y-1">
+                    <div className="font-mono text-sm font-medium" dir="ltr">{host.domain}</div>
+                    {!!host.aliases?.length && <span className="sr-only">{t("hosts.aliases")}</span>}
+                    {host.aliases?.map(alias => (
+                      <div key={alias} dir="ltr" className="font-mono text-xs text-muted-foreground">{alias}</div>
                     ))}
+                    {(host.ssl_forced || host.hsts_enabled || !!host.access_list_id) && (
+                      <div className="host-meta">
+                        {host.ssl_forced && <span>{t("hosts.httpsOnly")}</span>}
+                        {host.hsts_enabled && <span>HSTS</span>}
+                        {!!host.access_list_id && <span><LockKeyhole className="size-3" />ACL</span>}
+                      </div>
+                    )}
                   </div>
-                ) : (
-                  <span className="text-muted-foreground text-xs">Default only</span>
+                </TableCell>
+                <TableCell><Destination host={host} /></TableCell>
+                <TableCell>
+                  <div className="mb-1.5 text-xs font-semibold text-muted-foreground xl:hidden">{t("hosts.sslCertificate")}</div>
+                  <Certificate cert={cert} pending={certsPending} />
+                </TableCell>
+                <TableCell className="host-status">
+                  <span className={enabled ? "bg-success/10 text-success" : "bg-muted text-muted-foreground"}
+                    title={enabled ? t("hosts.onlineHelp") : undefined}>
+                    <span className="status-dot" />{t(enabled ? "hosts.online" : "hosts.disabled")}
+                  </span>
+                </TableCell>
+                {canManageHosts && (
+                  <TableCell className="host-actions">
+                    <HostActions host={host} onSetEnabled={onSetEnabled} statusUpdating={statusUpdating} onDelete={onDelete} />
+                  </TableCell>
                 )}
-              </TableCell>
-              <TableCell>
-                <Badge variant={enabled ? "outline" : "secondary"}>
-                  {t(enabled ? "hosts.enabled" : "hosts.disabled")}
-                </Badge>
-              </TableCell>
-              <TableCell className="text-right">
-                <div className="flex items-center justify-end gap-1">
-                  {canManageHosts && (
-                    <Button variant="ghost" size="sm" onClick={() => onEdit(host, "settings")} title={t("hosts.editHost")} aria-label={t("hosts.editHost")}>
-                      <Settings className="h-4 w-4 text-muted-foreground" />
-                    </Button>
-                  )}
-                  {canManageHosts && (
-                    <Button variant="ghost" size="sm" onClick={() => onEdit(host, "ssl")} title={editSsl} aria-label={editSsl}>
-                      <ShieldCheck className={`h-4 w-4 ${sslColor}`} />
-                    </Button>
-                  )}
-                  {canManageHosts && (
-                    <Button variant="ghost" size="sm" disabled={statusUpdating}
-                      onClick={() => onSetEnabled(host.domain, !enabled)} title={statusAction} aria-label={statusAction}>
-                      <Power className={`h-4 w-4 ${enabled ? "text-green-600" : "text-muted-foreground"}`} />
-                    </Button>
-                  )}
-                  {canManageHosts && (
-                    <Button variant="ghost" size="sm" onClick={() => onDelete(host.domain)} title={t("hosts.delete")} aria-label={t("hosts.delete")}>
-                      <Trash2 className="h-4 w-4 text-red-500" />
-                    </Button>
-                  )}
-                </div>
-              </TableCell>
-            </TableRow>
-          );
-        })}
-      </TableBody>
-    </Table>
+              </TableRow>
+            );
+          })}
+        </TableBody>
+      </Table>
+    </div>
   );
 }

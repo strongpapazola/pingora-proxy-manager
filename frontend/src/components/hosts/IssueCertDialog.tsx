@@ -97,7 +97,7 @@ export function IssueCertDialog({ domain, open, onOpenChange }: IssueCertDialogP
           <div className="grid gap-2">
             <Label htmlFor="provider">{t('certificates.validationMethod')}</Label>
             <Select value={providerId} onValueChange={setProviderId}>
-              <SelectTrigger>
+              <SelectTrigger id="provider">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -117,7 +117,7 @@ export function IssueCertDialog({ domain, open, onOpenChange }: IssueCertDialogP
         <DialogFooter>
           <Button onClick={handleRequest} disabled={isSubmitting}>
             {isSubmitting && (
-              <RefreshCw className="mr-2 h-4 w-4 animate-spin" />
+              <RefreshCw className="h-4 w-4 motion-safe:animate-spin" />
             )}
             {t('certificates.requestCertificate')}
           </Button>

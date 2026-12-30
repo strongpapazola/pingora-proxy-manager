@@ -49,6 +49,8 @@ export function useCertificates(refreshIssued = false) {
   return {
     certs: query.data || [],
     isLoading: query.isLoading,
+    refetch: query.refetch,
+    isFetching: query.isFetching,
     isError: query.isError,
     requestCert: createMutation.mutateAsync,
     deleteCert: deleteMutation.mutateAsync,

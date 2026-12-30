@@ -488,6 +488,7 @@ mod tests {
             wildcard
         );
         let cert_path = format!("/api/certs/{wildcard_id}");
+        let host_id = state.get_host_config(domain).unwrap().id;
         assert_eq!(state.get_host_config(alias).unwrap().targets, vec![target]);
         server
             .post(hosts_path)
@@ -533,6 +534,7 @@ mod tests {
             .await
             .assert_status(StatusCode::CREATED);
         let hosts: Vec<serde_json::Value> = server.get(hosts_path).await.json();
+        assert_eq!(hosts[0]["id"], host_id);
         assert_eq!(hosts[0]["enabled"], false);
         assert_eq!(hosts[0]["certificate_domain"], wildcard);
         assert_eq!(hosts[0]["target"], target);

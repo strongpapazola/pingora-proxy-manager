@@ -24,6 +24,7 @@ export interface Header {
 }
 
 export interface Host {
+  id: number;
   domain: string;
   enabled: boolean;
   aliases?: string[];
@@ -79,17 +80,16 @@ export function useHosts() {
   });
 }
 
-export function useAddHost() {
+export function useSaveHost() {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: (newHost: Partial<Host>) => 
-      api.request("/hosts", { method: "POST", body: JSON.stringify(newHost) }),
+    mutationFn: (host: Omit<Host, "id" | "enabled" | "headers" | "locations">) =>
+      api.request("/hosts", { method: "POST", body: JSON.stringify(host) }),
     onSuccess: () => {
-      toast.success("Host added");
       queryClient.invalidateQueries({ queryKey: ["hosts"] });
       queryClient.invalidateQueries({ queryKey: ["certs"] });
     },
-    onError: () => toast.error("Failed to add host"),
+    onError: (_, { domain }) => toast.error(i18n.t("hosts.saveFailed", { domain })),
   });
 }
 

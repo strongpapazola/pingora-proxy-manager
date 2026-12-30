@@ -2,11 +2,15 @@
   "app": {
     "title": "Pingora Manager",
     "subtitle": "Sign in to manage your proxy",
+    "navigation": "Navigation",
     "mainTitle": "Pingora Proxy Manager",
     "mainSubtitle": "High performance Rust-based proxy engine",
     "logout": "Logout",
     "selectLanguage": "Select language",
-    "toggleTheme": "Toggle theme"
+    "toggleTheme": "Toggle theme",
+    "traffic": "Traffic",
+    "security": "Security",
+    "system": "System"
   },
   "login": {
     "username": "Username",
@@ -29,16 +33,19 @@
     "settings": "Settings"
   },
   "dashboard": {
-    "totalRequests": "Total Requests",
-    "dataTransfer": "Data Transfer",
-    "successRate": "Success Rate (2xx)",
+    "totalRequests": "Requests",
+    "dataTransfer": "Data transferred",
     "errors": "Errors (4xx/5xx)",
-    "sinceRestart": "Since last restart",
-    "totalBandwidth": "Total bandwidth usage",
-    "successfulResponses": "Successful responses",
-    "clientServerErrors": "Client or Server errors",
-    "trafficOverview": "Traffic Overview",
-    "requestsPerMinute": "Requests per minute over the last 24 hours"
+    "successfulResponses": "Success (2xx)",
+    "trafficOverview": "Traffic history",
+    "requestsPerMinute": "Requests per minute",
+    "currentWindow": "Counters reset every 60 seconds",
+    "live": "Live traffic",
+    "unavailable": "Traffic data unavailable",
+    "noHistory": "No traffic recorded in this period",
+    "period": "Chart period",
+    "hours": "{{count}}h",
+    "peak": "Peak per minute"
   },
   "hosts": {
     "aliases": "Domain aliases",
@@ -52,9 +59,11 @@
     "noMatchingCertificates": "No saved certificate covers the entered domains.",
     "certificatesUnavailable": "Could not load certificates.",
     "certificateDoesNotMatch": "The selected certificate must cover every host.",
-    "disableHost": "Disable proxy host",
-    "enableHost": "Enable proxy host",
+    "disableHost": "Disable",
+    "enableHost": "Enable",
+    "saveFailed": "Could not save {{domain}}.",
     "statusUpdateFailed": "Could not update proxy host status.",
+    "noResults": "No matching hosts",
     "title": "Proxy Hosts",
     "description": "Manage your routing and redirection rules.",
     "searchDomains": "Search domains...",
@@ -145,7 +154,14 @@
     "configuredHeaders": "Configured Headers",
     "noHeaders": "No custom headers configured.",
     "destination": "Destination",
-    "status": "Status"
+    "status": "Status",
+    "noHosts": "No proxy hosts configured",
+    "loadFailed": "Could not load proxy hosts.",
+    "all": "All",
+    "noCertificate": "No certificate",
+    "online": "Online",
+    "onlineHelp": "Proxy host enabled. Upstream health is not checked.",
+    "proxyHostNumber": "PROXY HOST #{{id}}"
   },
   "streams": {
     "title": "Streams",
@@ -349,7 +365,8 @@
     "apply": "Apply Configuration",
     "applySuccess": "Configuration applied successfully",
     "applyError": "Failed to apply configuration",
-    "reset": "Reset"
+    "reset": "Reset",
+    "errorPage": "Error page HTML"
   },
   "common": {
     "loading": "Loading...",

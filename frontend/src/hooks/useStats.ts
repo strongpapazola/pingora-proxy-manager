@@ -26,14 +26,10 @@ export function useRealtimeStats() {
   });
 }
 
-export function useHistoryStats() {
+export function useHistoryStats(hours: number) {
   return useQuery({
-    queryKey: ["stats", "history"],
-    queryFn: (): Promise<HistoryStat[]> => api.request("/stats/history?hours=24"),
-    select: (data) => data.map((stat) => ({
-      ...stat,
-      time: new Date(stat.timestamp * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-    })),
+    queryKey: ["stats", "history", hours],
+    queryFn: (): Promise<HistoryStat[]> => api.request(`/stats/history?hours=${hours}`),
     refetchInterval: 60000,
   });
 }
