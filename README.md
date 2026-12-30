@@ -90,6 +90,8 @@ If left blank, PPM keeps its current built-in defaults:
 
 Location-level values override host-level values. Upgrade/WebSocket requests continue to disable upstream read/write timeouts to avoid idle disconnects.
 
+PPM resolves upstream hostnames when a request arrives. Each DNS lookup uses the route's connection timeout (500 ms by default). If DNS or the connection fails, PPM tries up to two other targets on that route. If none are available, only that request returns `502 Bad Gateway`. Once the service is discoverable again, new requests can reach it without a proxy restart.
+
 ### Optional: If you run PPM behind another reverse proxy
 
 If your traffic path is `Client -> Cloudflare/Nginx/ALB -> PPM`, set `PPM_TRUSTED_PROXY_IPS` (or `TRUSTED_PROXY_IPS`) to the IP(s) of the immediate proxy hop. Otherwise, PPM only trusts loopback for forwarded headers and may not use `X-Forwarded-For` / `X-Forwarded-Proto`.

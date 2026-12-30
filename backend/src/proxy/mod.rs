@@ -9,9 +9,11 @@ use http::header::HeaderName;
 use pingora::http::ResponseHeader;
 use pingora::prelude::*;
 use rand::prelude::IndexedRandom;
+use std::io;
+use std::net::SocketAddr;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, OnceLock};
-use std::time::Duration; // Fix for rand 0.9
+use std::time::Duration;
 
 pub struct DynamicProxy {
     pub state: Arc<AppState>,
@@ -31,9 +33,25 @@ pub struct ProxyCtx {
     pub host: String,
     pub host_config: Option<HostConfig>,
     pub matched_location: Option<LocationConfig>,
-    pub retry_count: usize,
     pub attempted_targets: Vec<String>,
     pub effective_max_request_body_bytes: Option<u64>,
+}
+
+impl ProxyCtx {
+    fn upstream_failure(&self, mut error: Box<Error>) -> Box<Error> {
+        // DNS and connection failures share the same two retries.
+        const MAX_ATTEMPTS: usize = 3;
+        let targets = self
+            .matched_location
+            .as_ref()
+            .map(|loc| &loc.targets)
+            .or_else(|| self.host_config.as_ref().map(|host| &host.targets));
+        let retry = self.attempted_targets.len() < MAX_ATTEMPTS
+            && targets
+                .is_some_and(|targets| targets.iter().any(|t| !self.attempted_targets.contains(t)));
+        error.set_retry(retry);
+        error
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -103,6 +121,16 @@ fn request_body_limit_exceeded(body_bytes_read: usize, max_request_body_bytes: u
     (body_bytes_read as u64) > max_request_body_bytes
 }
 
+// HttpPeer::new unwraps address resolution. Only pass it a resolved socket address.
+async fn resolve_upstream_target(target: &str, timeout: Duration) -> io::Result<SocketAddr> {
+    let mut addresses = tokio::time::timeout(timeout, tokio::net::lookup_host(target))
+        .await
+        .map_err(|_| io::ErrorKind::TimedOut)??;
+    addresses
+        .next()
+        .ok_or(io::ErrorKind::AddrNotAvailable.into())
+}
+
 #[async_trait]
 impl ProxyHttp for DynamicProxy {
     type CTX = ProxyCtx;
@@ -112,7 +140,6 @@ impl ProxyHttp for DynamicProxy {
             host: String::new(),
             host_config: None,
             matched_location: None,
-            retry_count: 0,
             attempted_targets: Vec::new(),
             effective_max_request_body_bytes: None,
         }
@@ -123,29 +150,9 @@ impl ProxyHttp for DynamicProxy {
         _session: &mut Session,
         _peer: &HttpPeer,
         ctx: &mut Self::CTX,
-        mut e: Box<Error>,
+        e: Box<Error>,
     ) -> Box<Error> {
-        let target_count = if let Some(loc) = &ctx.matched_location {
-            loc.targets.len()
-        } else if let Some(host) = &ctx.host_config {
-            host.targets.len()
-        } else {
-            0
-        };
-
-        const MAX_RETRIES: usize = 2;
-        if target_count > 1 && ctx.retry_count < MAX_RETRIES {
-            ctx.retry_count += 1;
-            e.set_retry(true);
-            tracing::warn!(
-                "Upstream connect failed for host {}. Retrying with another target (attempt {}/{})",
-                ctx.host,
-                ctx.retry_count,
-                MAX_RETRIES
-            );
-        }
-
-        e
+        ctx.upstream_failure(e)
     }
 
     /// 요청 필터링: ACME Challenge 처리 및 라우팅 정보 조회
@@ -410,31 +417,22 @@ impl ProxyHttp for DynamicProxy {
                     )
                 };
 
-            // Select a target using simple Random Load Balancing
-            // If targets is empty (shouldn't happen with valid config), error out.
-            let target = if targets.is_empty() {
-                tracing::error!("No upstream targets configured for host: {}", ctx.host);
-                return Err(Error::explain(
-                    ErrorType::HTTPStatus(constants::http::INTERNAL_ERROR),
-                    "No upstream targets found",
-                ));
-            } else {
+            let target = {
                 let candidates: Vec<&String> = targets
                     .iter()
-                    .filter(|t| !ctx.attempted_targets.iter().any(|picked| picked == *t))
+                    .filter(|t| !ctx.attempted_targets.contains(t))
                     .collect();
 
-                let mut rng = rand::rng(); // Fixed for rand 0.9
-                if let Some(next) = candidates.choose(&mut rng) {
-                    (*next).clone()
-                } else {
-                    targets.choose(&mut rng).cloned().ok_or_else(|| {
-                        Error::explain(
-                            ErrorType::HTTPStatus(constants::http::INTERNAL_ERROR),
-                            "No selectable upstream targets found",
-                        )
+                let mut rng = rand::rng();
+                candidates
+                    .choose(&mut rng)
+                    .copied()
+                    // Pingora can also retry a stale pooled connection to a single target.
+                    .or_else(|| targets.choose(&mut rng))
+                    .ok_or_else(|| {
+                        Error::explain(ErrorType::HTTPStatus(502), "No upstream targets configured")
+                            .into_up()
                     })?
-                }
             };
 
             ctx.attempted_targets.push(target.clone());
@@ -442,6 +440,28 @@ impl ProxyHttp for DynamicProxy {
             let use_tls = scheme == "https";
             let sni = upstream_sni.cloned().unwrap_or_else(|| ctx.host.clone());
             let is_upgrade_request = session.is_upgrade_req();
+
+            let effective_config = resolve_effective_upstream_config(
+                host_config,
+                ctx.matched_location.as_ref(),
+                is_upgrade_request,
+            );
+
+            let resolved_target = resolve_upstream_target(
+                target,
+                Duration::from_millis(effective_config.connection_timeout_ms),
+            )
+            .await
+            .map_err(|error| {
+                // Pingora logs both retried and terminal errors with the request context.
+                let failure = Error::because(
+                    ErrorType::HTTPStatus(502),
+                    format!("Unable to resolve upstream {target}"),
+                    error,
+                )
+                .into_up();
+                ctx.upstream_failure(failure)
+            })?;
 
             tracing::info!(
                 "Routing {} -> {} (LB: Random/{} targets, TLS: {}, VerifySSL: {}, SNI: {}, Upgrade: {})",
@@ -454,7 +474,7 @@ impl ProxyHttp for DynamicProxy {
                 is_upgrade_request,
             );
 
-            let mut peer = Box::new(HttpPeer::new(target, use_tls, sni.clone()));
+            let mut peer = Box::new(HttpPeer::new(resolved_target, use_tls, sni.clone()));
 
             if use_tls {
                 peer.sni = sni;
@@ -465,12 +485,6 @@ impl ProxyHttp for DynamicProxy {
                         as Arc<dyn std::any::Any + Send + Sync>)
                 }));
             }
-
-            let effective_config = resolve_effective_upstream_config(
-                host_config,
-                ctx.matched_location.as_ref(),
-                is_upgrade_request,
-            );
 
             configure_upstream_timeouts(&mut peer, effective_config);
 
@@ -873,6 +887,16 @@ mod tests {
         exception.id = 9;
         hosts.insert("blocked.wild.local".to_string(), exception);
 
+        let mut missing_upstream = hosts["limited.local"].clone();
+        missing_upstream.id = 10;
+        missing_upstream.targets = vec!["bastion-system.invalid.:8080".to_string()];
+        let mut pool = hosts["location.local"].locations[0].clone();
+        pool.path = "/pool".to_string();
+        pool.targets = missing_upstream.targets.clone();
+        pool.targets.push(TEST_BODY_ORIGIN_ADDR.to_string());
+        missing_upstream.locations.push(pool);
+        hosts.insert("missing-upstream.local".to_string(), missing_upstream);
+
         ProxyConfig {
             hosts,
             ..ProxyConfig::default()
@@ -1208,6 +1232,43 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn resolves_hostnames_and_rejects_malformed_targets() {
+        let limit = Duration::from_secs(1);
+        let address = resolve_upstream_target("localhost:8443", limit)
+            .await
+            .unwrap();
+        assert!(address.ip().is_loopback());
+        assert_eq!(address.port(), 8443);
+        assert!(resolve_upstream_target("missing-port", limit)
+            .await
+            .is_err());
+    }
+
+    #[test]
+    fn retries_only_untried_targets_in_the_matched_route() {
+        let proxy = DynamicProxy {
+            state: Arc::new(AppState::new()),
+        };
+        let mut ctx = proxy.new_ctx();
+        let host = test_proxy_config()
+            .hosts
+            .remove("missing-upstream.local")
+            .unwrap();
+        ctx.attempted_targets = host.targets.clone();
+        ctx.host_config = Some(host.clone());
+        let can_retry = |ctx: &ProxyCtx| {
+            ctx.upstream_failure(Error::new_up(ErrorType::ConnectError))
+                .retry()
+        };
+        assert!(!can_retry(&ctx));
+        ctx.matched_location = Some(host.locations[0].clone());
+        assert!(can_retry(&ctx));
+        ctx.attempted_targets
+            .push(TEST_BODY_ORIGIN_ADDR.to_string());
+        assert!(!can_retry(&ctx));
+    }
+
+    #[tokio::test]
     async fn upgraded_host_route_survives_idle_beyond_default_timeout() {
         init_test_stack();
 
@@ -1402,6 +1463,28 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(status, constants::http::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn missing_upstream_returns_fast_bad_gateway_and_does_not_take_down_proxy() {
+        init_test_stack();
+
+        for (host, path, expected) in [
+            ("missing-upstream.local", "/", 502),
+            ("limited.local", "/", 200),
+            ("missing-upstream.local", "/pool", 200),
+        ] {
+            let status = timeout(Duration::from_secs(2), async {
+                let mut stream = TcpStream::connect(TEST_PROXY_ADDR).await.unwrap();
+                let request =
+                    format!("GET {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n");
+                stream.write_all(request.as_bytes()).await.unwrap();
+                read_response_header(&mut stream).await.unwrap().0
+            })
+            .await
+            .expect("proxy should respond promptly");
+            assert_eq!(status, expected, "{host}{path}");
+        }
     }
 
     #[tokio::test]
